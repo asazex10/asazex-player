@@ -1,2 +1,98 @@
-# asazex-player
-Asazex Player - an Android video gallery and player app
+# NS. Player
+
+A free, open-source Android video gallery and player — browse the videos on your
+phone by folder, and play them with gestures, playback-speed control, audio and
+subtitle track selection, resume, and Picture-in-Picture.
+
+Built with Kotlin, Android Views/RecyclerView, and Media3 ExoPlayer.
+Original name, design, and icon; not affiliated with any other player app.
+
+## Features
+
+- **Gallery** — all device videos from MediaStore, grouped by folder, plus
+  "All Videos" and "Recently played" views
+- **Thumbnails** loaded asynchronously with an in-memory cache
+- **Search** by file name, **sort** by date / name / size, **grid ⇄ list** toggle
+- **Player** (Media3 ExoPlayer) with the standard controller and next/previous
+  across the current list
+- **Gestures** — horizontal swipe to seek, left-side vertical swipe for
+  brightness, right-side vertical swipe for volume, double-tap left/right for
+  −10s / +10s
+- **Playback speed** — 0.5× to 2×
+- **Audio & subtitle tracks** — pick embedded tracks when the file has them
+- **Resume** — remembers where you stopped in each video
+- **Picture-in-Picture** — keep watching in a floating window
+- **Dark theme** throughout
+
+## Download the APK
+
+No Play Store needed — the APK is built for free by GitHub Actions.
+
+**Option 1: Releases (easiest)**
+
+1. Open the **Releases** section of this repository.
+2. Download `app-debug.apk` from the latest release.
+
+**Option 2: Actions artifact (latest build from `main`)**
+
+1. Open the **Actions** tab of this repository.
+2. Open the most recent successful **Build APK** run.
+3. Download the `ns-player-debug-apk` artifact (a zip containing the APK)
+   and unzip it.
+
+## Install
+
+1. Copy/open the APK on your Android phone (Android 8.0 / API 26 or newer).
+2. Tap the APK. Android will ask to allow installs from your browser/file
+   manager — allow it ("Install unknown apps"), then tap **Install**.
+3. Open **NS. Player** and grant the video permission when asked.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| `READ_MEDIA_VIDEO` (Android 13+) / `READ_EXTERNAL_STORAGE` (Android 12 and below) | List and play the videos stored on your device |
+| `WAKE_LOCK` | Keep the CPU awake while a video is playing |
+
+The app has no internet permission, no ads, and no tracking. Your videos never
+leave your phone.
+
+## Building from source
+
+Requirements: JDK 17 and the Android SDK (platform 35). This project
+intentionally ships without a Gradle wrapper jar; use any Gradle 8.9+ install:
+
+```bash
+gradle assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Every push to `main` also builds the APK in GitHub Actions, and pushing a
+`v*` tag (for example `v1.0`) publishes the APK to a GitHub Release.
+
+## Limitations
+
+- Playback uses Android/Media3 codecs, so a few formats or audio codecs
+  (some MKV/HEVC/DTS files, for example) may not play on every device.
+- Subtitles must be embedded in the video file; external `.srt` files are not
+  loaded yet.
+- The APK from Actions/Releases is a debug build signed with the debug key —
+  fine for personal use and sharing, not for the Play Store.
+
+## বাংলা সংক্ষেপে
+
+**NS. Player** হলো ফোনের ভিডিও দেখার জন্য একটি ফ্রি Android অ্যাপ।
+ফোল্ডার অনুযায়ী ভিডিও দেখা, সার্চ, সর্ট, জেসচার দিয়ে ভলিউম/ব্রাইটনেস/সিক
+কন্ট্রোল, প্লেব্যাক স্পিড, অডিও ও সাবটাইটেল ট্র্যাক বাছাই, যেখানে থামিয়েছিলেন
+সেখান থেকে আবার চালু করা এবং Picture-in-Picture — সবই আছে।
+
+**ডাউনলোড:** এই repository-র **Releases** অংশ থেকে `app-debug.apk` ডাউনলোড
+করুন, অথবা **Actions** ট্যাবের সর্বশেষ সফল "Build APK" রান থেকে
+`ns-player-debug-apk` artifact ডাউনলোড করুন। তারপর ফোনে APK-টি খুলে
+Install করুন (Android "unknown apps" অনুমতি চাইলে Allow করুন)। অ্যাপ খুলে
+ভিডিও দেখার অনুমতি দিলেই আপনার গ্যালারির সব ভিডিও দেখা যাবে।
+
+## License
+
+Free to use and modify for personal projects. Add your preferred open-source
+license file if you redistribute it.
