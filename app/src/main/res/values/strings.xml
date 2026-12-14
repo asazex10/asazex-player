@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NS. Player</string>
+    <string name="tab_folders">Folders</string>
+    <string name="tab_all_videos">All Videos</string>
+    <string name="tab_recent">Recent</string>
+    <string name="search_hint">Search videos</string>
+    <string name="sort_by_date">Sort: Date (newest)</string>
+    <string name="sort_by_name">Sort: Name (A–Z)</string>
+    <string name="sort_by_size">Sort: Size (largest)</string>
+    <string name="toggle_grid_list">Grid / List</string>
+    <string name="permission_needed">NS. Player needs permission to read the videos on this device so it can show your gallery.</string>
+    <string name="grant_permission">Grant permission</string>
+    <string name="no_videos">No videos found on this device.</string>
+    <string name="no_results">No matching videos.</string>
+    <string name="no_recent">Videos you play will appear here.</string>
+    <string name="video_count">%1$d videos</string>
+    <string name="speed">Speed</string>
+    <string name="audio">Audio</string>
+    <string name="subtitles">Subtitles</string>
+    <string name="pip">PiP</string>
+    <string name="track_off">Off</string>
+    <string name="track_default">Default</string>
+    <string name="no_audio_tracks">No extra audio tracks in this video.</string>
+    <string name="no_subtitle_tracks">No subtitle tracks in this video.</string>
+    <string name="playback_error">This video could not be played. Its format or codec may not be supported on this device.</string>
+</resources>
