@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="background_dark">#0B1220</color>
+    <color name="surface_dark">#131E33</color>
+    <color name="primary_teal">#14B8A6</color>
+    <color name="primary_teal_dark">#0F766E</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="icon_background">#0F2A2E</color>
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFF</color>
+</resources>
