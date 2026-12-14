@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original NS. Player icon: teal disc with a play triangle and film dots. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#14B8A6"
+        android:pathData="M54,18a36,36 0,1 0,0.001 0z" />
+    <path
+        android:fillColor="#0B1220"
+        android:pathData="M46,38 L74,54 L46,70 Z" />
+    <path
+        android:fillColor="#F1F5F9"
+        android:pathData="M30,30a3,3 0,1 0,0.001 0zM78,30a3,3 0,1 0,0.001 0zM30,78a3,3 0,1 0,0.001 0zM78,78a3,3 0,1 0,0.001 0z" />
+</vector>
