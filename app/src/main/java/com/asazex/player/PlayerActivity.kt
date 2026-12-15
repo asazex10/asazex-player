@@ -3,6 +3,7 @@ package com.asazex.player
 import android.app.PictureInPictureParams
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
@@ -43,6 +44,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private var videoIds: LongArray = LongArray(0)
     private var startIndex: Int = 0
+    private var mediaType: String = MEDIA_VIDEO
+    private val isAudio: Boolean get() = mediaType == MEDIA_AUDIO
     private var inPip: Boolean = false
 
     private val handler = Handler(Looper.getMainLooper())
@@ -74,6 +77,10 @@ class PlayerActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        mediaType = intent.getStringExtra(EXTRA_MEDIA_TYPE) ?: MEDIA_VIDEO
+        if (isAudio) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         videoIds = intent.getLongArrayExtra(EXTRA_VIDEO_IDS) ?: LongArray(0)
         startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
             .coerceIn(0, maxOf(0, videoIds.size - 1))
@@ -96,13 +103,16 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.player = exoPlayer
         exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
 
+        val collection = if (isAudio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
         val items = videoIds.map { id ->
-            val uri = ContentUris.withAppendedId(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id
-            )
+            val uri = ContentUris.withAppendedId(collection, id)
             MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
         }
-        val resumeMs = store.resumePosition(videoIds[startIndex])
+        val resumeMs = store.resumePosition(mediaKey(videoIds[startIndex]))
         exoPlayer.setMediaItems(items, startIndex, resumeMs)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -110,7 +120,7 @@ class PlayerActivity : AppCompatActivity() {
         exoPlayer.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 updateTitle()
-                currentVideoId()?.let { store.addRecent(it) }
+                if (!isAudio) currentVideoId()?.let { store.addRecent(it) }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -127,7 +137,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         )
         updateTitle()
-        store.addRecent(videoIds[startIndex])
+        if (!isAudio) store.addRecent(videoIds[startIndex])
         handler.postDelayed(saveRunnable, SAVE_INTERVAL_MS)
     }
 
@@ -136,15 +146,22 @@ class PlayerActivity : AppCompatActivity() {
         return videoIds.getOrNull(index)
     }
 
+    private fun mediaKey(id: Long): String =
+        if (isAudio) "pos_audio_$id" else "pos_$id"
+
     private fun updateTitle() {
         val id = currentVideoId() ?: return
-        binding.videoTitle.text = VideoRepository.queryTitle(contentResolver, id) ?: ""
+        binding.videoTitle.text = if (isAudio) {
+            VideoRepository.queryAudioTitle(contentResolver, id) ?: ""
+        } else {
+            VideoRepository.queryTitle(contentResolver, id) ?: ""
+        }
     }
 
     private fun saveCurrentPosition() {
         val p = player ?: return
         val id = currentVideoId() ?: return
-        store.savePosition(id, p.currentPosition, p.duration)
+        store.savePosition(mediaKey(id), p.currentPosition, p.duration)
     }
 
     // ----- Buttons / dialogs -----
@@ -436,6 +453,9 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_VIDEO_IDS = "extra_video_ids"
         const val EXTRA_INDEX = "extra_index"
+        const val EXTRA_MEDIA_TYPE = "extra_media_type"
+        const val MEDIA_VIDEO = "video"
+        const val MEDIA_AUDIO = "audio"
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val TOUCH_SLOP = 24f
         private const val TAP_TIMEOUT_MS = 250L

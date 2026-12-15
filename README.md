@@ -96,3 +96,20 @@ Install করুন (Android "unknown apps" অনুমতি চাইলে 
 
 Free to use and modify for personal projects. Add your preferred open-source
 license file if you redistribute it.
+
+## Changelog
+
+### v1.1
+- Redesigned home screen: dark navy theme, big "Folders" title, and
+  Music / Privacy / Share / Videos shortcut chips
+- Folder list with large grey folder icons, video counts, and red badges
+  showing how many videos were added in the last 7 days
+- Blue circular resume button to continue the most recently played video
+- Video list with rounded thumbnails, duration badges, green "SRT" badge when
+  an external .srt subtitle sits next to the video, resume progress bar,
+  blue titles for newly added videos, and a 3-dot menu (Play / Details / Share)
+- Music chip: browse and play audio files from the device
+
+### v1.0
+- First release: folder gallery, Media3 player with gestures, speed and
+  track selection, resume, and Picture-in-Picture

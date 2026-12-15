@@ -7,16 +7,21 @@ class PlaybackStore(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun savePosition(videoId: Long, positionMs: Long, durationMs: Long) {
-        // Forget the position when the video is (almost) finished.
+    fun savePosition(videoId: Long, positionMs: Long, durationMs: Long) =
+        savePosition(key(videoId), positionMs, durationMs)
+
+    fun savePosition(mediaKey: String, positionMs: Long, durationMs: Long) {
+        // Forget the position when the media is (almost) finished.
         if (durationMs > 0 && positionMs >= durationMs - FINISH_MARGIN_MS) {
-            prefs.edit().remove(key(videoId)).apply()
+            prefs.edit().remove(mediaKey).apply()
         } else if (positionMs > MIN_RESUME_MS) {
-            prefs.edit().putLong(key(videoId), positionMs).apply()
+            prefs.edit().putLong(mediaKey, positionMs).apply()
         }
     }
 
-    fun resumePosition(videoId: Long): Long = prefs.getLong(key(videoId), 0L)
+    fun resumePosition(videoId: Long): Long = resumePosition(key(videoId))
+
+    fun resumePosition(mediaKey: String): Long = prefs.getLong(mediaKey, 0L)
 
     fun addRecent(videoId: Long) {
         val ids = getRecentIds().toMutableList()
