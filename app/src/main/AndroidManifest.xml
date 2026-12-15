@@ -33,5 +33,13 @@
             android:screenOrientation="sensorLandscape"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.NSPlayer.Player" />
+        <activity
+            android:name=".VaultActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".PhotoViewActivity"
+            android:exported="false" />
     </application>
 </manifest>

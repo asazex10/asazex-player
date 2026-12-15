@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -43,6 +44,9 @@ class PlayerActivity : AppCompatActivity() {
     private var player: ExoPlayer? = null
 
     private var videoIds: LongArray = LongArray(0)
+    private var directUris: Array<String> = emptyArray()
+    private var directTitles: Array<String> = emptyArray()
+    private val isDirect: Boolean get() = directUris.isNotEmpty()
     private var startIndex: Int = 0
     private var mediaType: String = MEDIA_VIDEO
     private val isAudio: Boolean get() = mediaType == MEDIA_AUDIO
@@ -82,9 +86,12 @@ class PlayerActivity : AppCompatActivity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         videoIds = intent.getLongArrayExtra(EXTRA_VIDEO_IDS) ?: LongArray(0)
+        directUris = intent.getStringArrayExtra(EXTRA_URIS) ?: emptyArray()
+        directTitles = intent.getStringArrayExtra(EXTRA_TITLES) ?: emptyArray()
+        val count = if (directUris.isNotEmpty()) directUris.size else videoIds.size
         startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
-            .coerceIn(0, maxOf(0, videoIds.size - 1))
-        if (videoIds.isEmpty()) {
+            .coerceIn(0, maxOf(0, count - 1))
+        if (count == 0) {
             finish()
             return
         }
@@ -108,11 +115,18 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
-        val items = videoIds.map { id ->
-            val uri = ContentUris.withAppendedId(collection, id)
-            MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
+        val items = if (isDirect) {
+            directUris.mapIndexed { index, uri ->
+                MediaItem.Builder().setUri(Uri.parse(uri))
+                    .setMediaId("direct_$index").build()
+            }
+        } else {
+            videoIds.map { id ->
+                val uri = ContentUris.withAppendedId(collection, id)
+                MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
+            }
         }
-        val resumeMs = store.resumePosition(mediaKey(videoIds[startIndex]))
+        val resumeMs = store.resumePosition(currentMediaKey(startIndex))
         exoPlayer.setMediaItems(items, startIndex, resumeMs)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -120,7 +134,7 @@ class PlayerActivity : AppCompatActivity() {
         exoPlayer.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 updateTitle()
-                if (!isAudio) currentVideoId()?.let { store.addRecent(it) }
+                if (!isAudio && !isDirect) currentVideoId()?.let { store.addRecent(it) }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -137,7 +151,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         )
         updateTitle()
-        if (!isAudio) store.addRecent(videoIds[startIndex])
+        if (!isAudio && !isDirect) store.addRecent(videoIds[startIndex])
         handler.postDelayed(saveRunnable, SAVE_INTERVAL_MS)
     }
 
@@ -150,6 +164,11 @@ class PlayerActivity : AppCompatActivity() {
         if (isAudio) "pos_audio_$id" else "pos_$id"
 
     private fun updateTitle() {
+        if (isDirect) {
+            val index = player?.currentMediaItemIndex ?: startIndex
+            binding.videoTitle.text = directTitles.getOrNull(index) ?: ""
+            return
+        }
         val id = currentVideoId() ?: return
         binding.videoTitle.text = if (isAudio) {
             VideoRepository.queryAudioTitle(contentResolver, id) ?: ""
@@ -160,8 +179,15 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun saveCurrentPosition() {
         val p = player ?: return
-        val id = currentVideoId() ?: return
-        store.savePosition(mediaKey(id), p.currentPosition, p.duration)
+        val index = p.currentMediaItemIndex
+        if (!isDirect && currentVideoId() == null) return
+        store.savePosition(currentMediaKey(index), p.currentPosition, p.duration)
+    }
+
+    private fun currentMediaKey(index: Int): String = if (isDirect) {
+        "pos_vault_" + (directUris.getOrNull(index)?.hashCode() ?: index)
+    } else {
+        mediaKey(videoIds.getOrNull(index) ?: 0L)
     }
 
     // ----- Buttons / dialogs -----
@@ -454,6 +480,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_VIDEO_IDS = "extra_video_ids"
         const val EXTRA_INDEX = "extra_index"
         const val EXTRA_MEDIA_TYPE = "extra_media_type"
+        const val EXTRA_URIS = "extra_uris"
+        const val EXTRA_TITLES = "extra_titles"
         const val MEDIA_VIDEO = "video"
         const val MEDIA_AUDIO = "audio"
         private const val SAVE_INTERVAL_MS = 5_000L

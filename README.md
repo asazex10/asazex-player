@@ -99,6 +99,21 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.2
+- Compact UI matching the reference layout: smaller "Folders" title and chips,
+  tighter folder rows (more folders per screen), smaller red new-video badges,
+  a perfectly round blue play button, and a denser video list
+- Fixed "1 video" (was "1 videos")
+- **Privacy Vault**: tap Privacy to create a local account with your Gmail
+  address and a password, then hide photos and videos inside the app. Hidden
+  files are copied into the app's private storage and can optionally be
+  removed from the gallery; restore or permanently delete them any time from
+  the vault. The vault locks when you leave it.
+  Note: the account is stored **only on your phone** (the Gmail address is
+  just a username; there is no server and no real Google sign-in, and the
+  password is kept as a salted hash). If you forget the password it cannot be
+  recovered, and uninstalling the app deletes the vault contents.
+
 ### v1.1
 - Redesigned home screen: dark navy theme, big "Folders" title, and
   Music / Privacy / Share / Videos shortcut chips

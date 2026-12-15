@@ -166,11 +166,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupChips() {
         binding.chipMusic.setOnClickListener { openMusic() }
         binding.chipPrivacy.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.privacy_title)
-                .setMessage(R.string.privacy_message)
-                .setPositiveButton(R.string.ok, null)
-                .show()
+            startActivity(Intent(this, VaultActivity::class.java))
         }
         binding.chipShare.setOnClickListener { shareApp() }
         binding.chipVideos.setOnClickListener {
