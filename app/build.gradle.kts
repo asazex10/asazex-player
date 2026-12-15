@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.asazex.player"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.asazex.player"
