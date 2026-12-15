@@ -27,6 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
@@ -119,10 +120,12 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        binding.playerView.setControllerVisibilityListener { visibility ->
-            binding.topBar.visibility =
-                if (visibility == View.VISIBLE && !inPip) View.VISIBLE else View.GONE
-        }
+        binding.playerView.setControllerVisibilityListener(
+            PlayerView.ControllerVisibilityListener { visibility ->
+                binding.topBar.visibility =
+                    if (visibility == View.VISIBLE && !inPip) View.VISIBLE else View.GONE
+            }
+        )
         updateTitle()
         store.addRecent(videoIds[startIndex])
         handler.postDelayed(saveRunnable, SAVE_INTERVAL_MS)
