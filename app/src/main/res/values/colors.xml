@@ -1,11 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background_dark">#0B1220</color>
+    <color name="background_dark">#0A141F</color>
+    <color name="background_top">#0E2438</color>
     <color name="surface_dark">#131E33</color>
+    <color name="surface_chip">#223140</color>
+    <color name="folder_grey">#39434F</color>
+    <color name="folder_grey_dark">#2B333D</color>
+    <color name="accent_blue">#2E9BFF</color>
+    <color name="badge_red">#FF2E4D</color>
+    <color name="srt_green">#1DB954</color>
+    <color name="title_new_blue">#55A7FF</color>
+    <color name="divider_dark">#1C2A3A</color>
     <color name="primary_teal">#14B8A6</color>
     <color name="primary_teal_dark">#0F766E</color>
-    <color name="text_primary">#F1F5F9</color>
-    <color name="text_secondary">#94A3B8</color>
+    <color name="text_primary">#F5F8FB</color>
+    <color name="text_secondary">#8A97A5</color>
     <color name="icon_background">#0F2A2E</color>
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
