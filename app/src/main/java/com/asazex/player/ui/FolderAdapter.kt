@@ -29,9 +29,11 @@ class FolderAdapter(
     override fun onBindViewHolder(holder: FolderViewHolder, position: Int) {
         val folder = folders[position]
         holder.title.text = folder.name
-        holder.count.text = holder.itemView.context.getString(
-            R.string.video_count, folder.videos.size
-        )
+        holder.count.text = if (folder.videos.size == 1) {
+            holder.itemView.context.getString(R.string.video_count_one)
+        } else {
+            holder.itemView.context.getString(R.string.video_count, folder.videos.size)
+        }
         val newCount = folder.newCount
         if (newCount > 0) {
             holder.newBadge.text = newCount.toString()
