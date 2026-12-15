@@ -8,7 +8,6 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoFolder
-import com.asazex.player.util.ThumbnailLoader
 
 class FolderAdapter(
     private val onClick: (folder: VideoFolder) -> Unit
@@ -33,17 +32,25 @@ class FolderAdapter(
         holder.count.text = holder.itemView.context.getString(
             R.string.video_count, folder.videos.size
         )
-        ThumbnailLoader.load(
-            holder.itemView.context.contentResolver, folder.cover, holder.thumbnail
-        )
+        val newCount = folder.newCount
+        if (newCount > 0) {
+            holder.newBadge.text = newCount.toString()
+            holder.newBadge.visibility = View.VISIBLE
+        } else {
+            holder.newBadge.visibility = View.GONE
+        }
+        val isCamera = folder.name.equals("Camera", ignoreCase = true) ||
+            folder.name.equals("DCIM", ignoreCase = true)
+        holder.cameraGlyph.visibility = if (isCamera) View.VISIBLE else View.GONE
         holder.itemView.setOnClickListener { onClick(folder) }
     }
 
     override fun getItemCount(): Int = folders.size
 
     class FolderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)
         val title: TextView = itemView.findViewById(R.id.title)
         val count: TextView = itemView.findViewById(R.id.count)
+        val newBadge: TextView = itemView.findViewById(R.id.newBadge)
+        val cameraGlyph: ImageView = itemView.findViewById(R.id.cameraGlyph)
     }
 }

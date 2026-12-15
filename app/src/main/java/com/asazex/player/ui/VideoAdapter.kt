@@ -3,8 +3,11 @@ package com.asazex.player.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoItem
@@ -12,10 +15,12 @@ import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.ThumbnailLoader
 
 class VideoAdapter(
-    private val onClick: (videos: List<VideoItem>, index: Int) -> Unit
+    private val onClick: (videos: List<VideoItem>, index: Int) -> Unit,
+    private val onMenu: (video: VideoItem, anchor: View) -> Unit = { _, _ -> },
+    private val resumeFraction: (video: VideoItem) -> Float = { 0f }
 ) : RecyclerView.Adapter<VideoAdapter.VideoViewHolder>() {
 
-    var gridMode: Boolean = true
+    var gridMode: Boolean = false
     private var videos: List<VideoItem> = emptyList()
 
     fun submitList(list: List<VideoItem>) {
@@ -38,21 +43,37 @@ class VideoAdapter(
 
     override fun onBindViewHolder(holder: VideoViewHolder, position: Int) {
         val video = videos[position]
+        val context = holder.itemView.context
         holder.title.text = video.title
+        holder.title.setTextColor(
+            ContextCompat.getColor(
+                context,
+                if (video.isNew) R.color.title_new_blue else R.color.text_primary
+            )
+        )
         holder.duration.text = FormatUtils.duration(video.durationMs)
         holder.subtitle.text = buildString {
             append(FormatUtils.fileSize(video.sizeBytes))
             val date = FormatUtils.date(video.dateModifiedSec)
-            if (date.isNotEmpty()) append("  •  ").append(date)
+            if (date.isNotEmpty()) append("  \u2022  ").append(date)
             if (video.width > 0 && video.height > 0) {
-                append("  •  ").append(video.width).append("×").append(video.height)
+                append("  \u2022  ").append(video.width).append("\u00d7").append(video.height)
             }
         }
-        ThumbnailLoader.load(holder.itemView.context.contentResolver, video, holder.thumbnail)
+        holder.srtBadge.visibility = if (video.hasSrt) View.VISIBLE else View.GONE
+        val fraction = resumeFraction(video)
+        if (fraction > 0.01f && fraction < 0.99f) {
+            holder.resumeProgress.progress = (fraction * 100).toInt()
+            holder.resumeProgress.visibility = View.VISIBLE
+        } else {
+            holder.resumeProgress.visibility = View.GONE
+        }
+        ThumbnailLoader.load(context.contentResolver, video, holder.thumbnail)
         holder.itemView.setOnClickListener {
             val index = holder.bindingAdapterPosition
             if (index != RecyclerView.NO_POSITION) onClick(videos, index)
         }
+        holder.menuButton?.setOnClickListener { onMenu(video, it) }
     }
 
     override fun getItemCount(): Int = videos.size
@@ -62,6 +83,9 @@ class VideoAdapter(
         val title: TextView = itemView.findViewById(R.id.title)
         val subtitle: TextView = itemView.findViewById(R.id.subtitle)
         val duration: TextView = itemView.findViewById(R.id.duration)
+        val srtBadge: TextView = itemView.findViewById(R.id.srtBadge)
+        val resumeProgress: ProgressBar = itemView.findViewById(R.id.resumeProgress)
+        val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
     }
 
     companion object {
