@@ -99,6 +99,21 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.3
+- New MX-style player screen: auto-hiding overlay with back/title/audio/
+  subtitle/HW/3-dot top bar, a scrollable row of round tool buttons, blue
+  seek bar with current/remaining time, lock, previous/play-pause/next,
+  Picture-in-Picture and resize buttons
+- Working player tools: Night Mode warm/dim filter, Customise Items
+  (show/hide tools, remembered), Shuffle, Loop (off/one/all), Mute,
+  Sleep Timer, A-B Repeat, Equalizer (presets + band sliders), Speed,
+  Screenshot (saved to Pictures/NSPlayer), Background Play (keeps audio
+  playing with a notification when you leave the app), and Screen Rotation
+  (auto/portrait/landscape; vertical videos open in portrait, horizontal
+  ones in landscape)
+- Lock mode hides all controls except the unlock button and disables gestures
+- Existing gestures, resume, track selection and Privacy Vault unchanged
+
 ### v1.2
 - Compact UI matching the reference layout: smaller "Folders" title and chips,
   tighter folder rows (more folders per screen), smaller red new-video badges,

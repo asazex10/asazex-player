@@ -44,7 +44,7 @@
     <string name="no_audio">No audio files found on this device.</string>
     <string name="audio_permission_needed">NS. Player needs permission to read audio files to show your music.</string>
     <string name="about">About NS. Player</string>
-    <string name="about_message">NS. Player v1.2\nA free Android video gallery and player app.</string>
+    <string name="about_message">NS. Player v1.3\nA free Android video gallery and player app.</string>
     <string name="ok">OK</string>
     <string name="sort">Sort</string>
     <string name="video_count_one">1 video</string>
@@ -77,4 +77,22 @@
     <string name="vault_deleted">Deleted.</string>
     <string name="vault_failed">Something went wrong. Please try again.</string>
     <string name="cancel">Cancel</string>
+    <string name="tool_night_mode">Night Mode</string>
+    <string name="tool_customise">Customise Items</string>
+    <string name="tool_shuffle">Shuffle</string>
+    <string name="tool_loop">Loop</string>
+    <string name="tool_mute">Mute</string>
+    <string name="tool_sleep_timer">Sleep Timer</string>
+    <string name="tool_ab_repeat">A - B Repeat</string>
+    <string name="tool_equalizer">Equalizer</string>
+    <string name="tool_screenshot">Screenshot</string>
+    <string name="tool_background_play">Background Play</string>
+    <string name="tool_rotation">Screen Rotation</string>
+    <string name="tool_lock">Lock controls</string>
+    <string name="tool_unlock">Unlock controls</string>
+    <string name="tool_previous">Previous</string>
+    <string name="tool_next">Next</string>
+    <string name="tool_play_pause">Play / Pause</string>
+    <string name="tool_resize">Resize / Fullscreen</string>
+    <string name="details">Details</string>
 </resources>
