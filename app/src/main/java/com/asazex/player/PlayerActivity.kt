@@ -1,6 +1,7 @@
 package com.asazex.player
 
 import android.Manifest
+import android.app.Dialog
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,6 +17,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.net.Uri
@@ -26,19 +28,25 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Rational
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.CheckBox
 import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.RadioButton
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
@@ -54,8 +62,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
@@ -103,6 +115,28 @@ class PlayerActivity : AppCompatActivity() {
     private var abEnd = -1L
     private var sleepEndAt = 0L
     private var scrubbing = false
+    private var toolsExpanded = false
+    private var resizeIndex = 0
+    private var mediaItems: List<MediaItem> = emptyList()
+    private var resumeToastShownFor = -1
+
+    // New overlay views (looked up by id; not in the generated binding use)
+    private lateinit var centerLabel: TextView
+    private lateinit var seekBubble: TextView
+    private lateinit var sideSlider: LinearLayout
+    private lateinit var sideIcon: ImageView
+    private lateinit var sideFill: View
+    private lateinit var sidePercent: TextView
+    private lateinit var resumeToast: LinearLayout
+
+    private val subtitlePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) attachExternalSubtitle(uri)
+        }
+    private val audioPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) attachExternalAudio(uri)
+        }
 
     private class ToolViews(val container: View, val circle: FrameLayout, val label: TextView)
     private val toolViews = mutableMapOf<String, ToolViews>()
@@ -169,6 +203,24 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
 
+        centerLabel = findViewById(R.id.centerLabel)
+        seekBubble = findViewById(R.id.seekBubble)
+        sideSlider = findViewById(R.id.sideSlider)
+        sideIcon = findViewById(R.id.sideIcon)
+        sideFill = findViewById(R.id.sideFill)
+        sidePercent = findViewById(R.id.sidePercent)
+        resumeToast = findViewById(R.id.resumeToast)
+        findViewById<View>(R.id.resumeClose).setOnClickListener { hideResumeToast() }
+        findViewById<View>(R.id.resumeStartOver).setOnClickListener {
+            player?.seekTo(0)
+            hideResumeToast()
+        }
+        binding.hwLabel.text = decoderLabel()
+        binding.hwLabel.setOnClickListener { showDecoderDialog() }
+        applySubtitleStyle()
+
+        binding.toolScroll.visibility =
+            if (prefs.getBoolean(KEY_SHORTCUTS, true)) View.VISIBLE else View.GONE
         hideSystemBars()
         buildToolRow()
         setupButtons()
@@ -183,7 +235,17 @@ class PlayerActivity : AppCompatActivity() {
     // ----- Player setup -----
 
     private fun initializePlayer() {
-        val exoPlayer = ExoPlayer.Builder(this).build()
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(
+                when (prefs.getString(KEY_DECODER, DECODER_HW)) {
+                    DECODER_HW_PLUS ->
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                    DECODER_SW ->
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                    else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                }
+            )
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory).build()
         player = exoPlayer
         binding.playerView.player = exoPlayer
         exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
@@ -206,8 +268,10 @@ class PlayerActivity : AppCompatActivity() {
                 MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
             }
         }
+        mediaItems = items
         val resumeMs = store.resumePosition(currentMediaKey(startIndex))
         exoPlayer.setMediaItems(items, startIndex, resumeMs)
+        if (resumeMs > 5_000L) showResumeToast(startIndex)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
 
@@ -341,6 +405,10 @@ class PlayerActivity : AppCompatActivity() {
                         binding.currentTime.text = FormatUtils.duration(target)
                         binding.remainingTime.text =
                             "-" + FormatUtils.duration(duration - target)
+                        showSeekBubble(
+                            FormatUtils.duration(target) + " / " +
+                                FormatUtils.duration(duration)
+                        )
                     }
                 }
             }
@@ -352,6 +420,7 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
                 scrubbing = false
+                hideSeekBubble()
                 val duration = player?.duration ?: 0L
                 if (duration > 0) player?.seekTo(duration * seekBar.progress / 1000)
                 scheduleHide()
@@ -361,9 +430,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setupButtons() {
         binding.backButton.setOnClickListener { finish() }
-        binding.audioButton.setOnClickListener { showTrackDialog(C.TRACK_TYPE_AUDIO) }
-        binding.subtitleButton.setOnClickListener { showTrackDialog(C.TRACK_TYPE_TEXT) }
-        binding.moreButton.setOnClickListener { showMoreMenu(it) }
+        binding.audioButton.setOnClickListener { showAudioPanel() }
+        binding.subtitleButton.setOnClickListener { showSubtitlePanel() }
+        binding.moreButton.setOnClickListener { showGridMenu() }
         binding.prevButton.setOnClickListener {
             player?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }
             scheduleHide()
@@ -396,54 +465,44 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun cycleResizeMode() {
-        resizeMode = when (resizeMode) {
-            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        resizeIndex = (resizeIndex + 1) % RESIZE_LABELS.size
+        resizeMode = when (resizeIndex) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM   // CROP
+            3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL   // STRETCH
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT // FIT TO SCREEN / 100%
         }
         binding.playerView.resizeMode = resizeMode
-        val name = when (resizeMode) {
-            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
-            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
-            else -> "Fit"
-        }
-        Toast.makeText(this, name, Toast.LENGTH_SHORT).show()
+        showCenterLabel(RESIZE_LABELS[resizeIndex])
         scheduleHide()
     }
 
-    private fun showMoreMenu(anchor: View) {
-        val menu = PopupMenu(this, anchor)
-        menu.menu.add(0, 1, 0, R.string.speed)
-        menu.menu.add(0, 2, 1, R.string.audio)
-        menu.menu.add(0, 3, 2, R.string.subtitles)
-        menu.menu.add(0, 4, 3, R.string.pip)
-        menu.menu.add(0, 5, 4, R.string.details)
-        menu.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                1 -> showSpeedDialog()
-                2 -> showTrackDialog(C.TRACK_TYPE_AUDIO)
-                3 -> showTrackDialog(C.TRACK_TYPE_TEXT)
-                4 -> enterPip()
-                5 -> showDetailsDialog()
-            }
-            true
-        }
-        menu.show()
+    private fun showCenterLabel(text: String) {
+        centerLabel.text = text
+        centerLabel.alpha = 1f
+        centerLabel.visibility = View.VISIBLE
+        handler.removeCallbacks(centerLabelRunnable)
+        handler.postDelayed(centerLabelRunnable, 900L)
     }
 
-    private fun showDetailsDialog() {
-        val p = player ?: return
-        val message = buildString {
-            append(binding.videoTitle.text)
-            append("\n\nDuration: ").append(FormatUtils.duration(p.duration))
-            if (videoWidth > 0) append("\nResolution: ${videoWidth}×$videoHeight")
-            append("\nSpeed: ").append(formatSpeed(p.playbackParameters.speed))
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.details)
-            .setMessage(message)
-            .setPositiveButton(R.string.ok, null)
-            .show()
+    private val centerLabelRunnable = Runnable {
+        centerLabel.animate().alpha(0f).setDuration(250).withEndAction {
+            centerLabel.visibility = View.GONE
+        }.start()
+    }
+
+    private fun showResumeToast(index: Int) {
+        if (resumeToastShownFor == index) return
+        resumeToastShownFor = index
+        resumeToast.visibility = View.VISIBLE
+        handler.removeCallbacks(resumeToastRunnable)
+        handler.postDelayed(resumeToastRunnable, 4_000L)
+    }
+
+    private val resumeToastRunnable = Runnable { hideResumeToast() }
+
+    private fun hideResumeToast() {
+        handler.removeCallbacks(resumeToastRunnable)
+        resumeToast.visibility = View.GONE
     }
 
     // ----- Tool row -----
@@ -476,7 +535,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.toolRow.removeAllViews()
         toolViews.clear()
         speedTextView = null
-        for (def in toolDefs) {
+        val visibleDefs = if (toolsExpanded) toolDefs else toolDefs.filter {
+            it.key in COLLAPSED_TOOLS
+        }
+        for (def in visibleDefs) {
             if (def.key != KEY_CUSTOMISE &&
                 !prefs.getBoolean("show_${def.key}", true)
             ) continue
@@ -484,7 +546,10 @@ class PlayerActivity : AppCompatActivity() {
             val container = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(if (toolsExpanded) 72 else 64),
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 isClickable = true
                 isFocusable = true
             }
@@ -525,11 +590,41 @@ class PlayerActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(4) }
             }
             container.addView(circle)
-            container.addView(label)
+            if (toolsExpanded) container.addView(label)
             container.setOnClickListener { onToolClicked(def.key) }
             binding.toolRow.addView(container)
             toolViews[def.key] = ToolViews(container, circle, label)
         }
+        // Expand ('>') / collapse ('<') button at the end of the row.
+        val expandContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                dp(64), ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = getString(
+                if (toolsExpanded) R.string.collapse_tools else R.string.expand_tools
+            )
+        }
+        val expandCircle = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+            setBackgroundResource(R.drawable.bg_tool_circle)
+        }
+        val expandIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            if (toolsExpanded) rotation = 180f
+            layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+        }
+        expandCircle.addView(expandIcon)
+        expandContainer.addView(expandCircle)
+        expandContainer.setOnClickListener {
+            toolsExpanded = !toolsExpanded
+            buildToolRow()
+            scheduleHide()
+        }
+        binding.toolRow.addView(expandContainer)
         refreshToolStates()
     }
 
@@ -626,16 +721,13 @@ class PlayerActivity : AppCompatActivity() {
                 )
             }
             KEY_ROTATION -> {
-                rotationMode = (rotationMode + 1) % 3
+                val isLandscape = resources.configuration.orientation ==
+                    Configuration.ORIENTATION_LANDSCAPE
+                rotationMode = if (isLandscape) ROTATION_PORTRAIT
+                else ROTATION_LANDSCAPE
                 prefs.edit().putInt(KEY_ROTATION, rotationMode).apply()
                 applyRotation()
-                toast(
-                    when (rotationMode) {
-                        ROTATION_PORTRAIT -> "Portrait"
-                        ROTATION_LANDSCAPE -> "Landscape"
-                        else -> "Auto rotation"
-                    }
-                )
+                toast(if (isLandscape) "Portrait" else "Landscape")
             }
         }
         refreshToolStates()
@@ -1014,6 +1106,938 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    // ----- Side panels (Audio Track / Subtitle) -----
+
+    private fun sidePanel(title: String): Pair<Dialog, LinearLayout> {
+        val dialog = Dialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_panel)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val titleView = TextView(this).apply {
+            text = title
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(10))
+        }
+        content.addView(titleView)
+        val scroll = ScrollView(this).apply { addView(content) }
+        dialog.setContentView(scroll)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
+            val width = minOf(dp(340), (resources.displayMetrics.widthPixels * 0.85f).toInt())
+            setLayout(width, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        return dialog to content
+    }
+
+    private fun panelLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(Color.parseColor("#9FB3C8"))
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(0, dp(14), 0, dp(6))
+    }
+
+    private fun panelRow(
+        iconRes: Int,
+        label: String,
+        sub: String? = null,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            isClickable = true
+            isFocusable = true
+            setBackgroundResource(R.drawable.bg_tool_circle)
+            background = null
+        }
+        if (iconRes != 0) {
+            row.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            })
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { leftMargin = dp(14) }
+        }
+        texts.addView(TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(Color.WHITE)
+        })
+        if (sub != null) {
+            texts.addView(TextView(this).apply {
+                text = sub
+                textSize = 13f
+                setTextColor(Color.parseColor("#9FB3C8"))
+            })
+        }
+        row.addView(texts)
+        row.setOnClickListener { onClick() }
+        return row
+    }
+
+    private fun panelRadioRow(
+        label: String,
+        checked: Boolean,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+            isClickable = true
+            isFocusable = true
+        }
+        row.addView(RadioButton(this).apply {
+            isChecked = checked
+            isClickable = false
+            isFocusable = false
+        })
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { leftMargin = dp(8) }
+        })
+        row.setOnClickListener { onClick() }
+        return row
+    }
+
+    private fun panelSwitchRow(
+        label: String,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        row.addView(Switch(this).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, value -> onChange(value) }
+        })
+        return row
+    }
+
+    /** Row with - value + steppers for sync offsets (stored in prefs). */
+    private fun panelSyncRow(label: String, prefKey: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        val valueView = TextView(this).apply {
+            text = "${prefs.getInt(prefKey, 0)} ms"
+            textSize = 15f
+            setTextColor(Color.parseColor("#55A7FF"))
+            gravity = Gravity.CENTER
+            minWidth = dp(76)
+        }
+        fun stepper(text: String, delta: Int): TextView = TextView(this).apply {
+            this.text = text
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setBackgroundResource(R.drawable.bg_tool_circle)
+            isClickable = true
+            setOnClickListener {
+                val next = (prefs.getInt(prefKey, 0) + delta).coerceIn(-2000, 2000)
+                prefs.edit().putInt(prefKey, next).apply()
+                valueView.text = "$next ms"
+                toast("$label offset saved: $next ms")
+            }
+        }
+        row.addView(stepper("−", -50))
+        row.addView(valueView)
+        row.addView(stepper("+", 50))
+        return row
+    }
+
+    private data class TrackOption(
+        val group: Tracks.Group?,
+        val trackIndex: Int,
+        val label: String,
+        val selected: Boolean
+    )
+
+    private fun trackOptions(trackType: Int): List<TrackOption> {
+        val p = player ?: return emptyList()
+        val options = mutableListOf<TrackOption>()
+        for (group in p.currentTracks.groups.filter { it.type == trackType }) {
+            for (i in 0 until group.length) {
+                if (!group.isTrackSupported(i)) continue
+                val format = group.getTrackFormat(i)
+                val label = buildString {
+                    append(
+                        format.label ?: format.language
+                            ?: "Track ${options.size + 1}"
+                    )
+                    if (trackType == C.TRACK_TYPE_AUDIO && format.channelCount > 0) {
+                        append(" • ").append(format.channelCount).append("ch")
+                    }
+                    format.codecs?.let { append(" • ").append(it) }
+                }
+                options.add(TrackOption(group, i, label, group.isTrackSelected(i)))
+            }
+        }
+        return options
+    }
+
+    private fun applyTrackOption(trackType: Int, option: TrackOption?) {
+        val p = player ?: return
+        val builder = p.trackSelectionParameters.buildUpon()
+        if (option == null) {
+            builder.setTrackTypeDisabled(trackType, true)
+        } else {
+            builder.setTrackTypeDisabled(trackType, false)
+            option.group?.let {
+                builder.setOverrideForType(
+                    TrackSelectionOverride(it.mediaTrackGroup, option.trackIndex)
+                )
+            }
+        }
+        p.trackSelectionParameters = builder.build()
+    }
+
+    private fun showAudioPanel() {
+        val p = player ?: return
+        val (dialog, content) = sidePanel(getString(R.string.audio_track))
+        val audioDisabled = p.trackSelectionParameters.disabledTrackTypes
+            .contains(C.TRACK_TYPE_AUDIO)
+        content.addView(panelRadioRow(getString(R.string.disable), audioDisabled) {
+            applyTrackOption(C.TRACK_TYPE_AUDIO, null)
+            toast("Audio disabled")
+            dialog.dismiss()
+        })
+        val options = trackOptions(C.TRACK_TYPE_AUDIO)
+        if (options.isEmpty()) {
+            content.addView(panelLabel(getString(R.string.no_audio_tracks)))
+        }
+        for (option in options) {
+            content.addView(
+                panelRadioRow(option.label, option.selected && !audioDisabled) {
+                    applyTrackOption(C.TRACK_TYPE_AUDIO, option)
+                    dialog.dismiss()
+                }
+            )
+        }
+        content.addView(panelLabel("Decoder"))
+        val checkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        checkRow.addView(CheckBox(this).apply {
+            isChecked = prefs.getBoolean(KEY_SW_AUDIO, false)
+            setOnCheckedChangeListener { _, value ->
+                prefs.edit().putBoolean(KEY_SW_AUDIO, value).apply()
+                toast(
+                    if (value) "SW audio decoder preference saved"
+                    else "SW audio decoder off"
+                )
+            }
+        })
+        checkRow.addView(TextView(this).apply {
+            text = getString(R.string.use_sw_audio_decoder)
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            ).apply { leftMargin = dp(8) }
+        })
+        content.addView(checkRow)
+        content.addView(
+            panelRow(R.drawable.ic_open_file, getString(R.string.open),
+                "External audio file") {
+                dialog.dismiss()
+                audioPicker.launch(arrayOf("audio/*"))
+            }
+        )
+        content.addView(
+            panelSwitchRow(
+                getString(R.string.stereo_mode),
+                prefs.getBoolean(KEY_STEREO, false)
+            ) { value ->
+                prefs.edit().putBoolean(KEY_STEREO, value).apply()
+                toast(if (value) "Stereo mode on" else "Stereo mode off")
+            }
+        )
+        content.addView(panelLabel(getString(R.string.synchronization)))
+        content.addView(panelSyncRow(getString(R.string.av_sync), KEY_AV_SYNC))
+        dialog.show()
+        scheduleHide()
+    }
+
+    private fun showSubtitlePanel() {
+        val p = player ?: return
+        val (dialog, content) = sidePanel(getString(R.string.subtitle_panel))
+        val textDisabled = p.trackSelectionParameters.disabledTrackTypes
+            .contains(C.TRACK_TYPE_TEXT)
+        val options = trackOptions(C.TRACK_TYPE_TEXT)
+        content.addView(
+            panelRadioRow(getString(R.string.disable),
+                textDisabled || options.none { it.selected }) {
+                applyTrackOption(C.TRACK_TYPE_TEXT, null)
+                dialog.dismiss()
+            }
+        )
+        for (option in options) {
+            content.addView(
+                panelRadioRow(option.label, option.selected && !textDisabled) {
+                    applyTrackOption(C.TRACK_TYPE_TEXT, option)
+                    dialog.dismiss()
+                }
+            )
+        }
+        content.addView(
+            panelRow(R.drawable.ic_open_file, getString(R.string.open),
+                ".srt / .vtt subtitle file") {
+                dialog.dismiss()
+                subtitlePicker.launch(arrayOf("*/*"))
+            }
+        )
+        content.addView(
+            panelRow(R.drawable.ic_globe, getString(R.string.online_subtitles)) {
+                toast("Online subtitles are not available offline")
+            }
+        )
+        content.addView(
+            panelRow(
+                R.drawable.ic_translate,
+                getString(R.string.ai_subtitle_translation)
+            ) {
+                toast("AI Subtitle Translation is not available offline")
+            }
+        )
+        content.addView(panelLabel(getString(R.string.synchronization)))
+        content.addView(panelSyncRow(getString(R.string.synchronization), KEY_SUB_SYNC))
+        val speed = p.playbackParameters.speed
+        content.addView(
+            panelRow(
+                R.drawable.ic_sync, getString(R.string.subtitle_speed),
+                String.format(Locale.US, "%.2fX", speed)
+            ) {
+                dialog.dismiss()
+                showSpeedDialog()
+            }
+        )
+        content.addView(
+            panelSwitchRow(
+                getString(R.string.subtitle_panel_toggle),
+                prefs.getBoolean(KEY_SUB_PANEL, true)
+            ) { value ->
+                prefs.edit().putBoolean(KEY_SUB_PANEL, value).apply()
+                applySubtitleStyle()
+            }
+        )
+        content.addView(
+            panelRow(R.drawable.ic_customise, getString(R.string.customization),
+                "Text size and color") {
+                dialog.dismiss()
+                showSubtitleCustomization()
+            }
+        )
+        dialog.show()
+        scheduleHide()
+    }
+
+    private fun applySubtitleStyle() {
+        val subtitleView = binding.playerView.subtitleView ?: return
+        val color = prefs.getInt(KEY_SUB_COLOR, Color.WHITE)
+        val panelOn = prefs.getBoolean(KEY_SUB_PANEL, true)
+        subtitleView.setStyle(
+            CaptionStyleCompat(
+                color,
+                Color.TRANSPARENT,
+                if (panelOn) Color.parseColor("#99000000") else Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                Color.BLACK,
+                Typeface.DEFAULT_BOLD
+            )
+        )
+        subtitleView.setFixedTextSize(
+            TypedValue.COMPLEX_UNIT_SP,
+            prefs.getFloat(KEY_SUB_SIZE, 18f)
+        )
+    }
+
+    private fun showSubtitleCustomization() {
+        val (dialog, content) = sidePanel(getString(R.string.customization))
+        content.addView(panelLabel("Text size"))
+        val currentSize = prefs.getFloat(KEY_SUB_SIZE, 18f)
+        for ((label, size) in listOf(
+            "Small" to 14f, "Medium" to 18f, "Large" to 22f, "Extra large" to 26f
+        )) {
+            content.addView(panelRadioRow(label, currentSize == size) {
+                prefs.edit().putFloat(KEY_SUB_SIZE, size).apply()
+                applySubtitleStyle()
+                dialog.dismiss()
+                showSubtitleCustomization()
+            })
+        }
+        content.addView(panelLabel("Text color"))
+        val currentColor = prefs.getInt(KEY_SUB_COLOR, Color.WHITE)
+        for ((label, color) in listOf(
+            "White" to Color.WHITE,
+            "Yellow" to Color.YELLOW,
+            "Cyan" to Color.CYAN,
+            "Green" to Color.GREEN
+        )) {
+            content.addView(panelRadioRow(label, currentColor == color) {
+                prefs.edit().putInt(KEY_SUB_COLOR, color).apply()
+                applySubtitleStyle()
+                dialog.dismiss()
+                showSubtitleCustomization()
+            })
+        }
+        dialog.show()
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = uri.lastPathSegment ?: ""
+        try {
+            contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0) ?: name
+                }
+            }
+        } catch (e: Exception) {
+            // keep fallback name
+        }
+        return name
+    }
+
+    private fun attachExternalSubtitle(uri: Uri) {
+        val p = player ?: return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: Exception) {
+            // temporary grant is enough for this session
+        }
+        val name = displayName(uri).lowercase(Locale.US)
+        val mime = when {
+            name.endsWith(".vtt") -> androidx.media3.common.MimeTypes.TEXT_VTT
+            name.endsWith(".ass") || name.endsWith(".ssa") -> "text/x-ssa"
+            else -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+        }
+        val index = p.currentMediaItemIndex
+        val current = mediaItems.getOrNull(index) ?: p.currentMediaItem ?: return
+        val subtitle = MediaItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mime)
+            .setLanguage("und")
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        val updated = current.buildUpon()
+            .setSubtitleConfigurations(listOf(subtitle))
+            .build()
+        mediaItems = mediaItems.toMutableList().also {
+            if (index in it.indices) it[index] = updated
+        }
+        val position = p.currentPosition
+        val wasPlaying = p.isPlaying
+        p.replaceMediaItem(index, updated)
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
+        p.seekTo(index, position)
+        p.prepare()
+        p.playWhenReady = wasPlaying
+        toast("Subtitle attached: ${displayName(uri)}")
+    }
+
+    private fun attachExternalAudio(uri: Uri) {
+        val p = player ?: return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: Exception) {
+            // temporary grant is enough for this session
+        }
+        val factory = DefaultMediaSourceFactory(this)
+        val index = p.currentMediaItemIndex
+        val position = p.currentPosition
+        val wasPlaying = p.isPlaying
+        val sources = mediaItems.mapIndexed { i, item ->
+            val videoSource = factory.createMediaSource(item)
+            if (i == index) {
+                val audioItem = MediaItem.Builder().setUri(uri).build()
+                MergingMediaSource(
+                    videoSource, factory.createMediaSource(audioItem)
+                )
+            } else {
+                videoSource
+            }
+        }
+        p.setMediaSources(sources, index, position)
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build()
+        p.prepare()
+        p.playWhenReady = wasPlaying
+        toast("External audio attached: ${displayName(uri)}")
+    }
+
+    // ----- Decoder -----
+
+    private fun decoderLabel(): String =
+        prefs.getString(KEY_DECODER, DECODER_HW) ?: DECODER_HW
+
+    private fun showDecoderDialog() {
+        val options = arrayOf(DECODER_HW, DECODER_HW_PLUS, DECODER_SW)
+        val labels = arrayOf(
+            getString(R.string.hw_decoder),
+            getString(R.string.hw_plus_decoder),
+            getString(R.string.sw_decoder)
+        )
+        val current = options.indexOf(decoderLabel()).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.select_decoder)
+            .setSingleChoiceItems(labels, current) { dialog, which ->
+                prefs.edit().putString(KEY_DECODER, options[which]).apply()
+                binding.hwLabel.text = options[which]
+                toast(
+                    "Decoder: ${options[which]} " +
+                        "(applies when the player restarts)"
+                )
+                dialog.dismiss()
+            }
+            .show()
+        scheduleHide()
+    }
+
+
+    // ----- 3-dot grid menu -----
+
+    private fun showGridMenu() {
+        val p = player ?: return
+        val dialog = Dialog(this)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_panel)
+            setPadding(dp(14), dp(14), dp(14), dp(10))
+        }
+        val grid = GridLayout(this).apply {
+            columnCount = 4
+        }
+        val speedLabel = String.format(
+            Locale.US, "%.2fX", p.playbackParameters.speed
+        )
+        data class GridItem(
+            val iconRes: Int, val label: String, val action: () -> Unit
+        )
+        val items = listOf(
+            GridItem(R.drawable.ic_aspect, getString(R.string.aspect_ratio)) {
+                cycleResizeMode()
+            },
+            GridItem(R.drawable.ic_sync, "${getString(R.string.speed)}\n$speedLabel") {
+                showSpeedDialog()
+            },
+            GridItem(R.drawable.ic_display, getString(R.string.display_settings)) {
+                showDisplaySettings()
+            },
+            GridItem(R.drawable.ic_playlist, getString(R.string.playlists)) {
+                showPlaylistDialog()
+            },
+            GridItem(R.drawable.ic_info, getString(R.string.information)) {
+                showInformationDialog()
+            },
+            GridItem(R.drawable.ic_share, getString(R.string.menu_share)) {
+                shareCurrentMedia()
+            },
+            GridItem(R.drawable.ic_cut, getString(R.string.cut_out)) {
+                takeScreenshot()
+                toast("Frame saved. Clip cutting is not supported yet.")
+            },
+            GridItem(R.drawable.ic_bookmark, getString(R.string.bookmark)) {
+                showBookmarkDialog()
+            },
+            GridItem(R.drawable.ic_tutorial, getString(R.string.tutorial)) {
+                showTutorialDialog()
+            },
+            GridItem(R.drawable.ic_grid_menu, getString(R.string.more)) {
+                showMoreListDialog()
+            }
+        )
+        for (item in items) {
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = dp(76)
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    setMargins(dp(2), dp(6), dp(2), dp(6))
+                }
+                isClickable = true
+                isFocusable = true
+            }
+            val circle = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+                setBackgroundResource(R.drawable.bg_tool_circle)
+            }
+            circle.addView(ImageView(this).apply {
+                setImageResource(item.iconRes)
+                layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+            })
+            cell.addView(circle)
+            cell.addView(TextView(this).apply {
+                text = item.label
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            })
+            cell.setOnClickListener {
+                dialog.dismiss()
+                item.action()
+            }
+            grid.addView(cell)
+        }
+        content.addView(grid)
+        content.addView(panelSwitchRow(
+            getString(R.string.video_as_play),
+            prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)
+        ) { value ->
+            prefs.edit().putBoolean(KEY_VIDEO_AS_PLAY, value).apply()
+            toast(
+                if (value) "Tap video to play/pause"
+                else "Tap video to show/hide controls"
+            )
+        })
+        content.addView(panelSwitchRow(
+            getString(R.string.shortcuts),
+            prefs.getBoolean(KEY_SHORTCUTS, true)
+        ) { value ->
+            prefs.edit().putBoolean(KEY_SHORTCUTS, value).apply()
+            binding.toolScroll.visibility = if (value) View.VISIBLE else View.GONE
+        })
+        dialog.setContentView(content)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.TOP or Gravity.END)
+            setLayout(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        dialog.show()
+        scheduleHide()
+    }
+
+    private fun showMoreListDialog() {
+        val labels = arrayOf(
+            getString(R.string.speed),
+            getString(R.string.audio_track),
+            getString(R.string.subtitle_panel),
+            getString(R.string.pip),
+            getString(R.string.details)
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.more)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> showSpeedDialog()
+                    1 -> showAudioPanel()
+                    2 -> showSubtitlePanel()
+                    3 -> enterPip()
+                    4 -> showInformationDialog()
+                }
+            }
+            .show()
+    }
+
+    private fun showDisplaySettings() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        container.addView(panelLabel("Brightness"))
+        container.addView(SeekBar(this).apply {
+            max = 100
+            progress = (currentBrightness() * 100).toInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    seekBar: SeekBar, progress: Int, fromUser: Boolean
+                ) {
+                    if (fromUser) {
+                        val params = window.attributes
+                        params.screenBrightness =
+                            (progress / 100f).coerceIn(0.01f, 1f)
+                        window.attributes = params
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar) {}
+            })
+        })
+        container.addView(panelSwitchRow(
+            getString(R.string.tool_night_mode), nightMode
+        ) { value ->
+            nightMode = value
+            prefs.edit().putBoolean(KEY_NIGHT, nightMode).apply()
+            applyNightMode()
+            refreshToolStates()
+        })
+        AlertDialog.Builder(this)
+            .setTitle(R.string.display_settings)
+            .setView(container)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun playlistTitles(): List<String> {
+        if (isDirect) return directTitles.toList()
+        return videoIds.map { id ->
+            if (isAudio) {
+                VideoRepository.queryAudioTitle(contentResolver, id) ?: "Audio $id"
+            } else {
+                VideoRepository.queryTitle(contentResolver, id) ?: "Video $id"
+            }
+        }
+    }
+
+    private fun showPlaylistDialog() {
+        val p = player ?: return
+        val titles = playlistTitles()
+        if (titles.isEmpty()) {
+            toast("Playlist is empty")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.playlists)
+            .setSingleChoiceItems(
+                titles.toTypedArray(), p.currentMediaItemIndex
+            ) { dialog, which ->
+                val resumeMs = store.resumePosition(currentMediaKey(which))
+                p.seekTo(which, resumeMs)
+                p.play()
+                if (resumeMs > 5_000L) showResumeToast(which)
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun showInformationDialog() {
+        val p = player ?: return
+        val index = p.currentMediaItemIndex
+        var sizeText = ""
+        try {
+            if (isDirect) {
+                val uri = Uri.parse(directUris.getOrNull(index) ?: "")
+                if (uri.scheme == "file") {
+                    val file = File(uri.path ?: "")
+                    if (file.exists()) {
+                        sizeText = FormatUtils.fileSize(file.length())
+                    }
+                }
+            } else {
+                val id = videoIds.getOrNull(index)
+                if (id != null) {
+                    val collection = if (isAudio) {
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    }
+                    contentResolver.query(
+                        ContentUris.withAppendedId(collection, id),
+                        arrayOf(MediaStore.MediaColumns.SIZE), null, null, null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            sizeText = FormatUtils.fileSize(cursor.getLong(0))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            sizeText = ""
+        }
+        val videoFormat = p.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+            ?.let { group ->
+                (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+                    ?.let { group.getTrackFormat(it) }
+            }
+        val audioFormat = p.currentTracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+            ?.let { group ->
+                (0 until group.length).firstOrNull { group.isTrackSelected(it) }
+                    ?.let { group.getTrackFormat(it) }
+            }
+        val message = buildString {
+            append(binding.videoTitle.text)
+            append("\n\nDuration: ").append(FormatUtils.duration(p.duration))
+            if (sizeText.isNotEmpty()) append("\nSize: ").append(sizeText)
+            if (videoWidth > 0) append("\nResolution: ${videoWidth}×$videoHeight")
+            videoFormat?.codecs?.let { append("\nVideo codec: ").append(it) }
+            audioFormat?.codecs?.let { append("\nAudio codec: ").append(it) }
+            append("\nSpeed: ").append(
+                String.format(Locale.US, "%.2fX", p.playbackParameters.speed)
+            )
+            append("\nDecoder: ").append(decoderLabel())
+            append("\nPosition: ").append(index + 1).append(" / ")
+                .append(p.mediaItemCount)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.information)
+            .setMessage(message)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun currentMediaUri(): Uri? {
+        val index = player?.currentMediaItemIndex ?: return null
+        if (isDirect) {
+            return directUris.getOrNull(index)?.let { Uri.parse(it) }
+        }
+        val id = videoIds.getOrNull(index) ?: return null
+        val collection = if (isAudio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        return ContentUris.withAppendedId(collection, id)
+    }
+
+    private fun shareCurrentMedia() {
+        val uri = currentMediaUri()
+        if (uri == null || uri.scheme == "file") {
+            toast("This file cannot be shared from here")
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = if (isAudio) "audio/*" else "video/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, getString(R.string.menu_share)))
+        } catch (e: Exception) {
+            toast("No app found to share with")
+        }
+    }
+
+    private fun bookmarksKey(): String =
+        "bookmarks_" + currentMediaKey(player?.currentMediaItemIndex ?: 0)
+
+    private fun loadBookmarks(): MutableList<Long> {
+        val raw = prefs.getString(bookmarksKey(), "") ?: ""
+        return raw.split(",").mapNotNull { it.toLongOrNull() }
+            .sorted().toMutableList()
+    }
+
+    private fun saveBookmarks(list: List<Long>) {
+        prefs.edit().putString(bookmarksKey(), list.joinToString(",")).apply()
+    }
+
+    private fun showBookmarkDialog() {
+        val p = player ?: return
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.bookmark)
+            .setView(ScrollView(this).apply { addView(container) })
+            .setNegativeButton(R.string.close, null)
+            .create()
+        container.addView(panelRow(
+            R.drawable.ic_add,
+            "Add bookmark at ${FormatUtils.duration(p.currentPosition)}"
+        ) {
+            val list = loadBookmarks()
+            list.add(p.currentPosition)
+            saveBookmarks(list.sorted())
+            toast("Bookmark saved")
+            dialog.dismiss()
+            showBookmarkDialog()
+        })
+        val bookmarks = loadBookmarks()
+        if (bookmarks.isEmpty()) {
+            container.addView(panelLabel("No bookmarks for this video yet"))
+        }
+        for (mark in bookmarks) {
+            val row = panelRow(
+                R.drawable.ic_bookmark, FormatUtils.duration(mark),
+                "Tap to jump • long-press to delete"
+            ) {
+                p.seekTo(mark)
+                p.play()
+                dialog.dismiss()
+            }
+            row.setOnLongClickListener {
+                val list = loadBookmarks()
+                list.remove(mark)
+                saveBookmarks(list)
+                toast("Bookmark deleted")
+                dialog.dismiss()
+                showBookmarkDialog()
+                true
+            }
+            container.addView(row)
+        }
+        dialog.show()
+    }
+
+    private fun showTutorialDialog() {
+        val message = """
+            • Tap: show / hide controls
+            • Double-tap left / right: −10s / +10s
+            • Swipe left / right: seek
+            • Swipe up / down on the left: brightness
+            • Swipe up / down on the right: volume
+            • Lock button: lock controls and gestures
+            • '>' button: expand all player tools
+            • HW label: choose decoder
+            • Music icon: audio tracks
+            • Subtitle icon: subtitles
+        """.trimIndent()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.tutorial)
+            .setMessage(message)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+
     // ----- Gestures -----
 
     private fun setupGestures() {
@@ -1062,9 +2086,10 @@ class PlayerActivity : AppCompatActivity() {
                             val target = ((player?.currentPosition ?: 0L) + seekDeltaMs)
                                 .coerceIn(0, duration)
                             val sign = if (seekDeltaMs >= 0) "+" else "-"
-                            showIndicator(
+                            showSeekBubble(
                                 "$sign${FormatUtils.duration(abs(seekDeltaMs))}" +
-                                    "  /  ${FormatUtils.duration(target)}"
+                                    "   ${FormatUtils.duration(target)} / " +
+                                    FormatUtils.duration(duration)
                             )
                         }
                         return true
@@ -1076,7 +2101,9 @@ class PlayerActivity : AppCompatActivity() {
                         val params = window.attributes
                         params.screenBrightness = brightness
                         window.attributes = params
-                        showIndicator("☀ ${(brightness * 100).toInt()}%")
+                        showSideSlider(
+                            R.drawable.ic_brightness, (brightness * 100).toInt(), true
+                        )
                         return true
                     }
                     Gesture.VOLUME -> {
@@ -1089,7 +2116,7 @@ class PlayerActivity : AppCompatActivity() {
                             AudioManager.STREAM_MUSIC, volume, 0
                         )
                         val percent = if (maxVolume > 0) volume * 100 / maxVolume else 0
-                        showIndicator("🔊 $percent%")
+                        showSideSlider(R.drawable.ic_volume, percent, false)
                         return true
                     }
                     Gesture.NONE -> return false
@@ -1106,6 +2133,8 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 gestureMode = Gesture.NONE
                 hideIndicator()
+                hideSideSlider()
+                hideSeekBubble()
                 if (wasGesture) return true
 
                 val tapDuration = event.eventTime - downTime
@@ -1120,9 +2149,7 @@ class PlayerActivity : AppCompatActivity() {
                             val target = (p.currentPosition + delta)
                                 .coerceIn(0, maxOf(0L, p.duration))
                             p.seekTo(target)
-                            showIndicator(
-                                if (delta < 0) "⏪ -0:10" else "⏩ +0:10"
-                            )
+                            showDoubleTapIndicator(delta < 0)
                             handler.postDelayed({ hideIndicator() }, 600)
                         }
                         return true
@@ -1133,7 +2160,13 @@ class PlayerActivity : AppCompatActivity() {
                     // does not flicker it).
                     handler.postDelayed({
                         if (lastTapTime == now) {
-                            setControlsVisible(!controlsVisible)
+                            if (prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)) {
+                                player?.let { if (it.isPlaying) it.pause() else it.play() }
+                                updatePlayPauseIcon()
+                                setControlsVisible(true)
+                            } else {
+                                setControlsVisible(!controlsVisible)
+                            }
                         }
                     }, DOUBLE_TAP_MS)
                     return true
@@ -1149,13 +2182,50 @@ class PlayerActivity : AppCompatActivity() {
         return if (value in 0f..1f) value else 0.5f
     }
 
-    private fun showIndicator(text: String) {
-        binding.gestureIndicator.text = text
-        binding.gestureIndicator.visibility = View.VISIBLE
-    }
-
     private fun hideIndicator() {
         binding.gestureIndicator.visibility = View.GONE
+    }
+
+    private fun showSeekBubble(text: String) {
+        seekBubble.text = text
+        seekBubble.visibility = View.VISIBLE
+    }
+
+    private fun hideSeekBubble() {
+        seekBubble.visibility = View.GONE
+    }
+
+    private fun showSideSlider(iconRes: Int, percent: Int, leftSide: Boolean) {
+        sideIcon.setImageResource(iconRes)
+        sidePercent.text = "$percent%"
+        val params = sideSlider.layoutParams as FrameLayout.LayoutParams
+        params.gravity = Gravity.CENTER_VERTICAL or
+            if (leftSide) Gravity.LEFT else Gravity.RIGHT
+        params.leftMargin = if (leftSide) dp(18) else 0
+        params.rightMargin = if (leftSide) 0 else dp(18)
+        sideSlider.layoutParams = params
+        val fillParams = sideFill.layoutParams
+        fillParams.height = (dp(140) * percent.coerceIn(0, 100) / 100)
+            .coerceAtLeast(dp(4))
+        sideFill.layoutParams = fillParams
+        sideSlider.visibility = View.VISIBLE
+    }
+
+    private fun hideSideSlider() {
+        sideSlider.visibility = View.GONE
+    }
+
+    private fun showDoubleTapIndicator(isLeft: Boolean) {
+        val indicator = binding.gestureIndicator
+        indicator.text = if (isLeft) "⏪  -10s" else "+10s  ⏩"
+        val params = indicator.layoutParams as FrameLayout.LayoutParams
+        params.gravity = Gravity.CENTER_VERTICAL or
+            if (isLeft) Gravity.LEFT else Gravity.RIGHT
+        params.leftMargin = if (isLeft) dp(36) else 0
+        params.rightMargin = if (isLeft) 0 else dp(36)
+        indicator.layoutParams = params
+        indicator.visibility = View.VISIBLE
+        handler.postDelayed({ hideIndicator() }, 600)
     }
 
     // ----- Picture-in-Picture -----
@@ -1190,6 +2260,16 @@ class PlayerActivity : AppCompatActivity() {
             else if (controlsVisible) View.VISIBLE else View.GONE
         binding.unlockButton.visibility =
             if (!inPip && locked) View.VISIBLE else View.GONE
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Playback continues; overlay/tool row adapt to the new size.
+        buildToolRow()
+        updateProgress()
+        if (controlsVisible && !locked && !inPip) {
+            binding.controlsOverlay.visibility = View.VISIBLE
+        }
     }
 
     // ----- Lifecycle -----
@@ -1267,6 +2347,25 @@ class PlayerActivity : AppCompatActivity() {
         private const val KEY_SCREENSHOT = "screenshot"
         private const val KEY_BACKGROUND = "background"
         private const val KEY_ROTATION = "rotation"
+        private const val KEY_DECODER = "decoder"
+        private const val KEY_SW_AUDIO = "sw_audio_decoder"
+        private const val KEY_STEREO = "stereo_mode"
+        private const val KEY_AV_SYNC = "av_sync_ms"
+        private const val KEY_SUB_SYNC = "sub_sync_ms"
+        private const val KEY_SUB_SIZE = "sub_text_size"
+        private const val KEY_SUB_COLOR = "sub_text_color"
+        private const val KEY_SUB_PANEL = "sub_panel"
+        private const val KEY_VIDEO_AS_PLAY = "video_as_play"
+        private const val KEY_SHORTCUTS = "shortcuts"
+        private const val DECODER_HW = "HW"
+        private const val DECODER_HW_PLUS = "HW+"
+        private const val DECODER_SW = "SW"
+        private val COLLAPSED_TOOLS = setOf(
+            KEY_EQUALIZER, KEY_SPEED, KEY_SCREENSHOT, KEY_BACKGROUND, KEY_ROTATION
+        )
+        private val RESIZE_LABELS = listOf(
+            "FIT TO SCREEN", "CROP", "100%", "STRETCH"
+        )
 
         private const val ROTATION_AUTO = 0
         private const val ROTATION_PORTRAIT = 1

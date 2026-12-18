@@ -74,8 +74,8 @@ Every push to `main` also builds the APK in GitHub Actions, and pushing a
 
 - Playback uses Android/Media3 codecs, so a few formats or audio codecs
   (some MKV/HEVC/DTS files, for example) may not play on every device.
-- Subtitles must be embedded in the video file; external `.srt` files are not
-  loaded yet.
+- External `.srt`/`.vtt` subtitles can be attached from the Subtitle panel
+  while a video is playing; they are not auto-loaded from the folder yet.
 - The APK from Actions/Releases is a debug build signed with the debug key —
   fine for personal use and sharing, not for the Play Store.
 
@@ -98,6 +98,35 @@ Free to use and modify for personal projects. Add your preferred open-source
 license file if you redistribute it.
 
 ## Changelog
+
+### v1.4
+- Player screen closer to the reference system: tool row starts collapsed
+  (Equalizer, Speed, Screenshot, Background Play, Screen Rotation) with a
+  ">" button that expands the full labeled tool row
+- "Continue from where you stopped." pill with START OVER when resuming
+- Resize button cycles FIT TO SCREEN → CROP → 100% → STRETCH with a big
+  centered label; Screen Rotation toggles portrait/landscape while playing
+- Audio Track side panel: track radio list, Disable, "Use SW audio decoder"
+  preference, Open external audio file (merged with the video), Stereo mode
+  toggle, and AV sync offset steppers (offset is saved as a preference)
+- HW label opens Select decoder (HW / HW+ / SW); the choice is remembered
+  and applied to the renderer factory when the player next starts. Note:
+  no software decoder libraries are bundled, so SW/HW+ may behave like HW
+  on many devices
+- Subtitle side panel: embedded track selection, Open external .srt/.vtt
+  subtitle (attached via Media3), Synchronization offset (saved preference),
+  Speed, Panel toggle, and Customization (text size/color). Online subtitles
+  and AI Subtitle Translation are placeholders that report they need internet
+  (the app has no internet permission)
+- 3-dot button opens a grid panel: Aspect ratio, Speed, Display Settings,
+  Playlists (tap to jump), Information, Share, Cut Out (saves the current
+  frame; clip cutting is not supported yet), Bookmark (saved per video),
+  Tutorial, More, plus "Video as play" and "Shortcuts" toggles
+- Gesture feedback: side slider with icon/percent for brightness and volume,
+  seek time bubble while swipe-seeking/scrubbing, positioned −10s/+10s
+  double-tap indicators
+- Existing compact folders, Privacy Vault, gestures, PiP and background
+  play unchanged
 
 ### v1.3
 - New MX-style player screen: auto-hiding overlay with back/title/audio/
