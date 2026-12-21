@@ -35,7 +35,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.graphics.Rect
 import android.provider.Settings
 import android.widget.CheckBox
 import android.widget.FrameLayout
@@ -48,6 +47,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -171,14 +171,26 @@ class PlayerActivity : AppCompatActivity() {
     private var startVolume = 0
     private var controlsBeforeFirstTap = true
     private var openDialogs = 0
-    /** True while the current touch stream belongs to the gesture engine. */
-    private var gestureStream = false
     private var gestureEngine: PlayerGestureEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // Phone back button: unlock first if locked, otherwise exit player.
+        // Never swallow it.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (locked) {
+                    setLocked(false)
+                    Toast.makeText(
+                        this@PlayerActivity, "Controls unlocked", Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    finish()
+                }
+            }
+        })
         store = PlaybackStore(this)
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -2081,16 +2093,20 @@ class PlayerActivity : AppCompatActivity() {
     // ----- Gestures -----
 
     private fun setupGestures() {
-        // v1.6 architecture: touches are intercepted in dispatchTouchEvent()
-        // at the ACTIVITY level, before any child (PlayerView surface,
-        // overlay containers, scrims) can swallow them. Touches that land
-        // on a real control go to that control; every other touch goes to
-        // the gesture engine. No root OnTouchListener is involved, so the
-        // old failure mode (child consumes ACTION_DOWN, root listener
-        // never sees the tap) cannot happen.
+        // v1.7 architecture (Option A): NO activity dispatchTouchEvent
+        // interception and NO hand-rolled hit-testing. A transparent
+        // touchLayer sits ABOVE PlayerView but BELOW the controls overlay.
+        // Android's own dispatch gives buttons/seekbar/tool row (on top)
+        // their touches first; empty-area touches fall through the
+        // non-clickable overlay containers to the touch layer, which feeds
+        // the gesture engine. v1.6's manual rect hit-test misclassified
+        // button taps as gestures on the user's phone, so no button ever
+        // received ACTION_DOWN.
         binding.playerView.isClickable = false
         binding.playerView.isFocusable = false
         binding.controlsOverlay.isClickable = false
+        binding.topBar.isClickable = false
+        binding.bottomBar.isClickable = false
         gestureEngine = PlayerGestureEngine(
             touchSlopPx = dp(16).toFloat(),
             callbacks = object : PlayerGestureEngine.Callbacks {
@@ -2175,88 +2191,34 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
         )
-    }
-
-    private fun seekDeltaFor(fraction: Float, duration: Long): Long {
-        val maxDelta = minOf(duration, MAX_SEEK_MS.toLong())
-        return (fraction * maxDelta).toLong().coerceIn(-duration, duration)
-    }
-
-    /**
-     * Every touch enters here first. Decision is made once, on ACTION_DOWN:
-     * on a visible control -> normal dispatch (button/seekbar/tool row get
-     * it); anywhere else -> gesture engine consumes the whole stream.
-     */
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (inPip) return super.dispatchTouchEvent(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                gestureStream = !isControlTouch(event.rawX, event.rawY)
-                if (gestureStream) {
+        binding.touchLayer.setOnTouchListener { view, event ->
+            if (inPip) return@setOnTouchListener false
+            if (locked) return@setOnTouchListener true // swallow; unlock btn is above
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
                     startBrightness = currentBrightness()
                     startVolume = audioManager
                         .getStreamVolume(AudioManager.STREAM_MUSIC)
                     handler.removeCallbacks(hideRunnable)
                 }
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                // Second finger: abandon gesture, let controls/system have it.
-                if (gestureStream) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
                     gestureEngine?.reset()
-                    gestureStream = false
                     hideIndicator(); hideSideSlider(); hideSeekBubble()
+                    return@setOnTouchListener true
                 }
-                return super.dispatchTouchEvent(event)
+                MotionEvent.ACTION_UP -> view.performClick()
             }
-        }
-        if (gestureStream) {
-            if (locked) {
-                if (event.actionMasked == MotionEvent.ACTION_UP ||
-                    event.actionMasked == MotionEvent.ACTION_CANCEL
-                ) gestureStream = false
-                return true // locked: swallow empty-area touches
-            }
-            val engine = gestureEngine ?: return true
-            val consumed = engine.onTouch(
-                event.actionMasked, event.rawX, event.rawY, event.eventTime,
-                binding.root.width.toFloat(), binding.root.height.toFloat()
+            gestureEngine?.onTouch(
+                event.actionMasked, event.x, event.y, event.eventTime,
+                view.width.toFloat(), view.height.toFloat()
             )
-            if (event.actionMasked == MotionEvent.ACTION_UP ||
-                event.actionMasked == MotionEvent.ACTION_CANCEL
-            ) gestureStream = false
-            return consumed
+            true
         }
-        return super.dispatchTouchEvent(event)
     }
 
-    /** True if the point lands on a visible, tappable control. */
-    private fun isControlTouch(rawX: Float, rawY: Float): Boolean {
-        if (locked) return hitTest(binding.unlockButton, rawX, rawY, 0)
-        if (!controlsVisible ||
-            binding.controlsOverlay.visibility != View.VISIBLE
-        ) {
-            // Controls hidden: only the resume pill may take touches.
-            return ::resumeToast.isInitialized && hitTest(resumeToast, rawX, rawY, 0)
-        }
-        val controls = listOf(
-            binding.backButton, binding.audioButton, binding.subtitleButton,
-            binding.hwLabel, binding.moreButton, binding.toolScroll,
-            binding.lockButton, binding.prevButton, binding.playPauseButton,
-            binding.nextButton, binding.pipButton, binding.resizeButton,
-            resumeToast
-        )
-        if (controls.any { hitTest(it, rawX, rawY, 0) }) return true
-        // Seek bar gets a fat vertical target so dragging always grabs it.
-        return hitTest(binding.seekBar, rawX, rawY, dp(28))
-    }
-
-    private fun hitTest(view: View, rawX: Float, rawY: Float, expandY: Int): Boolean {
-        if (view.visibility != View.VISIBLE || !view.isShown) return false
-        val rect = Rect()
-        if (!view.getGlobalVisibleRect(rect)) return false
-        rect.top -= expandY
-        rect.bottom += expandY
-        return rect.contains(rawX.toInt(), rawY.toInt())
+    private fun seekDeltaFor(fraction: Float, duration: Long): Long {
+        val maxDelta = minOf(duration, MAX_SEEK_MS.toLong())
+        return (fraction * maxDelta).toLong().coerceIn(-duration, duration)
     }
 
     private fun currentBrightness(): Float {

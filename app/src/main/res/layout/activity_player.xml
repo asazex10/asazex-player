@@ -24,14 +24,30 @@
         android:focusable="false"
         android:visibility="gone" />
 
+    <!-- v1.7 gesture touch layer: ABOVE PlayerView, BELOW controls.
+         Empty-area touches fall through the (non-clickable) controls
+         overlay containers to this layer; buttons/seekbar/tool row are
+         above it and receive their own touches via normal dispatch. -->
+    <View
+        android:id="@+id/touchLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:focusable="false" />
+
     <LinearLayout
         android:id="@+id/controlsOverlay"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical">
 
         <LinearLayout
             android:id="@+id/topBar"
+        android:clickable="false"
+        android:focusable="false"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_scrim_top"
@@ -129,6 +145,8 @@
 
         <LinearLayout
             android:id="@+id/bottomBar"
+        android:clickable="false"
+        android:focusable="false"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_scrim_bottom"
@@ -268,6 +286,8 @@
 
     <TextView
         android:id="@+id/gestureIndicator"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
@@ -283,6 +303,8 @@
     <!-- Big centered resize-mode label (FIT TO SCREEN / CROP / 100% / STRETCH) -->
     <TextView
         android:id="@+id/centerLabel"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
@@ -294,6 +316,8 @@
     <!-- Seek time bubble shown while swipe-seeking / scrubbing -->
     <TextView
         android:id="@+id/seekBubble"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
@@ -311,6 +335,8 @@
     <!-- Side slider for brightness / volume gestures -->
     <LinearLayout
         android:id="@+id/sideSlider"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_vertical|right"
@@ -360,6 +386,8 @@
     <!-- Resume pill: Continue from where you stopped. -->
     <LinearLayout
         android:id="@+id/resumeToast"
+        android:clickable="false"
+        android:focusable="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"

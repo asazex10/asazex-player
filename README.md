@@ -99,6 +99,15 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.7
+- Fixed dead buttons: v1.6's manual touch hit-testing misclassified button
+  taps as gestures, so no button (and not even the phone back button flow)
+  responded. Player touches now use a transparent touch layer below the
+  controls overlay — Android's own dispatch delivers button/seekbar/tool
+  touches, and only empty-area touches reach the gesture engine (tap to
+  show/hide, double-tap seek, brightness/volume/seek drags). Phone back
+  button unlocks first if locked, otherwise exits the player
+
 ### v1.6
 - Player touch handling rebuilt and unit-tested: touches are now intercepted
   at the activity level before any child view can swallow them. Single tap
