@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityMainBinding
@@ -49,6 +50,11 @@ class MainActivity : AppCompatActivity() {
     private var gridMode: Boolean = false
     private var permissionGranted: Boolean = false
     private var loading: Boolean = false
+    private var cachedFolders: List<VideoFolder> = emptyList()
+    private var foldersDirty: Boolean = true
+    private var recyclerKey: String = ""
+    private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val searchRunnable = Runnable { render() }
 
     private val videoAdapter = VideoAdapter(
         onClick = { videos, index -> openPlayer(videos, index) },
@@ -90,6 +96,12 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         playbackStore = PlaybackStore(this)
+        // Smooth scrolling: fixed-size rows, no item animations, bigger
+        // recycled-view pool so fast flings reuse holders instead of inflating.
+        binding.recycler.setHasFixedSize(true)
+        binding.recycler.itemAnimator = null
+        binding.recycler.recycledViewPool.setMaxRecycledViews(0, 24)
+        binding.recycler.recycledViewPool.setMaxRecycledViews(1, 24)
 
         val prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE)
         gridMode = prefs.getBoolean(KEY_GRID, false)
@@ -121,8 +133,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Refresh resume progress bars / recent state after returning from the player.
-        if (permissionGranted && !loading) render()
+        // Refresh resume progress bars / recent state after returning from
+        // the player, without rebuilding the whole list/layout.
+        if (permissionGranted && !loading && allVideos.isNotEmpty()) {
+            if (binding.recycler.adapter === videoAdapter) {
+                videoAdapter.notifyDataSetChanged()
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -147,7 +164,9 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                 query = s?.toString().orEmpty()
-                render()
+                // Debounce: re-filter once typing pauses, not per keystroke.
+                searchHandler.removeCallbacks(searchRunnable)
+                searchHandler.postDelayed(searchRunnable, 150L)
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -200,6 +219,7 @@ class MainActivity : AppCompatActivity() {
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.sort_date, R.id.sort_name, R.id.sort_size -> {
+                    foldersDirty = true
                     sort = when (item.itemId) {
                         R.id.sort_name -> Sort.NAME
                         R.id.sort_size -> Sort.SIZE
@@ -335,6 +355,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 allVideos = videos
+                foldersDirty = true
                 loading = false
                 binding.progress.visibility = View.GONE
                 render()
@@ -362,12 +383,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun folders(): List<VideoFolder> =
-        allVideos.groupBy { it.bucketId }
-            .map { (bucketId, videos) ->
-                VideoFolder(bucketId, videos.first().bucketName, sorted(videos))
-            }
-            .sortedBy { it.name.lowercase() }
+    private fun folders(): List<VideoFolder> {
+        if (foldersDirty) {
+            cachedFolders = allVideos.groupBy { it.bucketId }
+                .map { (bucketId, videos) ->
+                    VideoFolder(bucketId, videos.first().bucketName, sorted(videos))
+                }
+                .sortedBy { it.name.lowercase() }
+            foldersDirty = false
+        }
+        return cachedFolders
+    }
+
+    /** Only swap LayoutManager/adapter when the screen shape actually changes. */
+    private fun setRecycler(key: String, grid: Boolean, adapter: RecyclerView.Adapter<*>) {
+        if (recyclerKey == key && binding.recycler.adapter === adapter) return
+        recyclerKey = key
+        binding.recycler.layoutManager =
+            if (grid) GridLayoutManager(this, 3) else LinearLayoutManager(this)
+        binding.recycler.adapter = adapter
+    }
 
     private fun sorted(videos: List<VideoItem>): List<VideoItem> = when (sort) {
         Sort.DATE -> videos.sortedByDescending { it.dateModifiedSec }
@@ -416,8 +451,7 @@ class MainActivity : AppCompatActivity() {
                 val list = folders().filter {
                     query.isBlank() || it.name.contains(query, ignoreCase = true)
                 }
-                binding.recycler.layoutManager = LinearLayoutManager(this)
-                binding.recycler.adapter = folderAdapter
+                setRecycler("folders", false, folderAdapter)
                 folderAdapter.submitList(list)
                 if (list.isEmpty()) {
                     showEmpty(
@@ -438,8 +472,7 @@ class MainActivity : AppCompatActivity() {
                             it.artist.contains(query, ignoreCase = true)
                     }
                 )
-                binding.recycler.layoutManager = LinearLayoutManager(this)
-                binding.recycler.adapter = audioAdapter
+                setRecycler("music", false, audioAdapter)
                 audioAdapter.submitList(list)
                 if (list.isEmpty()) {
                     showEmpty(
@@ -466,10 +499,11 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     sorted(filtered(base))
                 }
-                binding.recycler.layoutManager =
-                    if (gridMode) GridLayoutManager(this, 3) else LinearLayoutManager(this)
-                binding.recycler.adapter = videoAdapter
-                videoAdapter.gridMode = gridMode
+                if (videoAdapter.gridMode != gridMode) {
+                    videoAdapter.gridMode = gridMode
+                    recyclerKey = ""
+                }
+                setRecycler("videos-$gridMode", gridMode, videoAdapter)
                 videoAdapter.submitList(list)
                 if (list.isEmpty()) {
                     val message = when {

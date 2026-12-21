@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoFolder
@@ -15,9 +16,27 @@ class FolderAdapter(
 
     private var folders: List<VideoFolder> = emptyList()
 
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long = folders[position].bucketId
+
     fun submitList(list: List<VideoFolder>) {
+        val old = folders
+        if (old === list) return
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = list.size
+            override fun areItemsTheSame(o: Int, n: Int) =
+                old[o].bucketId == list[n].bucketId
+            override fun areContentsTheSame(o: Int, n: Int) =
+                old[o].name == list[n].name &&
+                    old[o].videos.size == list[n].videos.size &&
+                    old[o].newCount == list[n].newCount
+        })
         folders = list
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FolderViewHolder {

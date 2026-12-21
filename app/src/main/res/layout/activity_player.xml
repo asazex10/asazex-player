@@ -34,7 +34,7 @@
             android:id="@+id/topBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#4D000000"
+            android:background="@drawable/bg_scrim_top"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingLeft="4dp"
@@ -44,8 +44,8 @@
 
             <ImageButton
                 android:id="@+id/backButton"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/back"
                 android:padding="10dp"
@@ -60,12 +60,16 @@
                 android:maxLines="2"
                 android:textColor="@color/white"
                 android:textSize="16sp"
-                android:textStyle="bold" />
+                android:textStyle="bold"
+                android:shadowColor="#CC000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="4" />
 
             <ImageButton
                 android:id="@+id/audioButton"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/audio"
                 android:padding="10dp"
@@ -73,8 +77,8 @@
 
             <ImageButton
                 android:id="@+id/subtitleButton"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/subtitles"
                 android:padding="10dp"
@@ -93,8 +97,8 @@
 
             <ImageButton
                 android:id="@+id/moreButton"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/settings"
                 android:padding="10dp"
@@ -105,7 +109,6 @@
             android:id="@+id/toolScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#33000000"
             android:scrollbars="none">
 
             <LinearLayout
@@ -128,7 +131,7 @@
             android:id="@+id/bottomBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#4D000000"
+            android:background="@drawable/bg_scrim_bottom"
             android:orientation="vertical"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
@@ -146,12 +149,18 @@
                     android:layout_height="wrap_content"
                     android:text="00:00"
                     android:textColor="@color/white"
-                    android:textSize="14sp" />
+                    android:textSize="14sp"
+                    android:shadowColor="#CC000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="3" />
 
                 <SeekBar
                     android:id="@+id/seekBar"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="48dp"
+                    android:paddingTop="16dp"
+                    android:paddingBottom="16dp"
                     android:layout_marginLeft="8dp"
                     android:layout_marginRight="8dp"
                     android:layout_weight="1"
@@ -165,7 +174,11 @@
                     android:layout_height="wrap_content"
                     android:text="-00:00"
                     android:textColor="@color/white"
-                    android:textSize="14sp" />
+                    android:textSize="14sp"
+                    android:shadowColor="#CC000000"
+                    android:shadowDx="0"
+                    android:shadowDy="1"
+                    android:shadowRadius="3" />
             </LinearLayout>
 
             <LinearLayout

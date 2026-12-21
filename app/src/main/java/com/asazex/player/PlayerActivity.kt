@@ -35,6 +35,8 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.graphics.Rect
+import android.provider.Settings
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -72,6 +74,7 @@ import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
+import com.asazex.player.util.PlayerGestureEngine
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -163,18 +166,14 @@ class PlayerActivity : AppCompatActivity() {
         Toast.makeText(this, "Sleep timer: playback paused", Toast.LENGTH_LONG).show()
     }
 
-    // Gesture state
-    private var downX = 0f
-    private var downY = 0f
-    private var downTime = 0L
-    private var gestureMode = Gesture.NONE
+    // Gesture state (v1.6: activity-level dispatch + tested engine)
     private var startBrightness = 0.5f
     private var startVolume = 0
-    private var seekDeltaMs = 0L
-    private var lastTapTime = 0L
-    private var lastTapX = 0f
-
-    private enum class Gesture { NONE, SEEK, BRIGHTNESS, VOLUME }
+    private var controlsBeforeFirstTap = true
+    private var openDialogs = 0
+    /** True while the current touch stream belongs to the gesture engine. */
+    private var gestureStream = false
+    private var gestureEngine: PlayerGestureEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -354,16 +353,48 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
-        binding.controlsOverlay.visibility =
-            if (visible && !locked && !inPip) View.VISIBLE else View.GONE
-        if (visible) scheduleHide()
+        val overlay = binding.controlsOverlay
+        overlay.animate().cancel()
+        if (visible && !locked && !inPip) {
+            if (overlay.visibility != View.VISIBLE) {
+                overlay.alpha = 0f
+                overlay.visibility = View.VISIBLE
+            }
+            overlay.animate().alpha(1f).setDuration(180L).start()
+            scheduleHide()
+        } else {
+            handler.removeCallbacks(hideRunnable)
+            // Hide IMMEDIATELY: a fading-but-visible overlay stays clickable
+            // and eats the tap that should bring the controls back.
+            overlay.alpha = 1f
+            overlay.visibility = View.GONE
+        }
     }
 
     private fun scheduleHide() {
         handler.removeCallbacks(hideRunnable)
-        if (player?.isPlaying == true && !locked) {
+        // Never auto-hide while paused, scrubbing, locked, or while a
+        // panel/dialog is open.
+        if (player?.isPlaying == true && !locked && !scrubbing && openDialogs == 0) {
             handler.postDelayed(hideRunnable, AUTO_HIDE_MS)
         }
+    }
+
+    private fun AlertDialog.Builder.showTracked(): AlertDialog {
+        val dialog = show()
+        trackDialog(dialog)
+        return dialog
+    }
+
+    /** Track open panels/dialogs so controls do not auto-hide under them. */
+    private fun trackDialog(dialog: Dialog): Dialog {
+        openDialogs++
+        handler.removeCallbacks(hideRunnable)
+        dialog.setOnDismissListener {
+            openDialogs = (openDialogs - 1).coerceAtLeast(0)
+            scheduleHide()
+        }
+        return dialog
     }
 
     private fun updatePlayPauseIcon() {
@@ -381,12 +412,21 @@ class PlayerActivity : AppCompatActivity() {
             p.seekTo(abStart)
         }
         if (!scrubbing && duration > 0) {
-            binding.seekBar.progress =
+            val progress =
                 ((position.toDouble() / duration) * 1000).toInt().coerceIn(0, 1000)
+            if (binding.seekBar.progress != progress) {
+                binding.seekBar.progress = progress
+            }
         }
-        binding.currentTime.text = FormatUtils.duration(position)
+        val currentText = FormatUtils.duration(position)
+        if (binding.currentTime.text != currentText) {
+            binding.currentTime.text = currentText
+        }
         val remaining = if (duration > 0) (duration - position).coerceAtLeast(0) else 0
-        binding.remainingTime.text = "-" + FormatUtils.duration(remaining)
+        val remainingText = "-" + FormatUtils.duration(remaining)
+        if (binding.remainingTime.text != remainingText) {
+            binding.remainingTime.text = remainingText
+        }
         if (sleepEndAt > 0) {
             val leftMin = ((sleepEndAt - System.currentTimeMillis()) / 60000L)
                 .coerceAtLeast(0)
@@ -777,7 +817,7 @@ class PlayerActivity : AppCompatActivity() {
                 buildToolRow()
             }
             .setNegativeButton(R.string.cancel, null)
-            .show()
+            .showTracked()
     }
 
     private fun showSleepTimerDialog() {
@@ -799,7 +839,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 refreshToolStates()
             }
-            .show()
+            .showTracked()
     }
 
     private fun handleAbRepeat() {
@@ -840,7 +880,7 @@ class PlayerActivity : AppCompatActivity() {
                 refreshToolStates()
                 dialog.dismiss()
             }
-            .show()
+            .showTracked()
     }
 
     private fun showEqualizerDialog() {
@@ -926,13 +966,13 @@ class PlayerActivity : AppCompatActivity() {
                         toast("Preset unavailable")
                     }
                 }
-                .show()
+                .showTracked()
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.tool_equalizer)
             .setView(container)
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showTracked()
     }
 
     private fun takeScreenshot() {
@@ -1103,7 +1143,7 @@ class PlayerActivity : AppCompatActivity() {
                 p.trackSelectionParameters = builder.build()
                 dialog.dismiss()
             }
-            .show()
+            .showTracked()
     }
 
     // ----- Side panels (Audio Track / Subtitle) -----
@@ -1394,7 +1434,7 @@ class PlayerActivity : AppCompatActivity() {
         )
         content.addView(panelLabel(getString(R.string.synchronization)))
         content.addView(panelSyncRow(getString(R.string.av_sync), KEY_AV_SYNC))
-        dialog.show()
+        trackDialog(dialog).show()
         scheduleHide()
     }
 
@@ -1467,7 +1507,7 @@ class PlayerActivity : AppCompatActivity() {
                 showSubtitleCustomization()
             }
         )
-        dialog.show()
+        trackDialog(dialog).show()
         scheduleHide()
     }
 
@@ -1520,7 +1560,7 @@ class PlayerActivity : AppCompatActivity() {
                 showSubtitleCustomization()
             })
         }
-        dialog.show()
+        trackDialog(dialog).show()
     }
 
     private fun displayName(uri: Uri): String {
@@ -1637,7 +1677,7 @@ class PlayerActivity : AppCompatActivity() {
                 )
                 dialog.dismiss()
             }
-            .show()
+            .showTracked()
         scheduleHide()
     }
 
@@ -1759,7 +1799,7 @@ class PlayerActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        dialog.show()
+        trackDialog(dialog).show()
         scheduleHide()
     }
 
@@ -1782,7 +1822,7 @@ class PlayerActivity : AppCompatActivity() {
                     4 -> showInformationDialog()
                 }
             }
-            .show()
+            .showTracked()
     }
 
     private fun showDisplaySettings() {
@@ -1821,7 +1861,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(R.string.display_settings)
             .setView(container)
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showTracked()
     }
 
     private fun playlistTitles(): List<String> {
@@ -1853,7 +1893,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (resumeMs > 5_000L) showResumeToast(which)
                 dialog.dismiss()
             }
-            .show()
+            .showTracked()
     }
 
     private fun showInformationDialog() {
@@ -1920,7 +1960,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(R.string.information)
             .setMessage(message)
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showTracked()
     }
 
     private fun currentMediaUri(): Uri? {
@@ -2014,7 +2054,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             container.addView(row)
         }
-        dialog.show()
+        trackDialog(dialog).show()
     }
 
     private fun showTutorialDialog() {
@@ -2034,152 +2074,202 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(R.string.tutorial)
             .setMessage(message)
             .setPositiveButton(R.string.ok, null)
-            .show()
+            .showTracked()
     }
 
 
     // ----- Gestures -----
 
     private fun setupGestures() {
-        val listener = View.OnTouchListener { view, event -> handleTouch(view, event) }
-        binding.playerView.setOnTouchListener(listener)
-        binding.controlsOverlay.setOnTouchListener(listener)
-    }
+        // v1.6 architecture: touches are intercepted in dispatchTouchEvent()
+        // at the ACTIVITY level, before any child (PlayerView surface,
+        // overlay containers, scrims) can swallow them. Touches that land
+        // on a real control go to that control; every other touch goes to
+        // the gesture engine. No root OnTouchListener is involved, so the
+        // old failure mode (child consumes ACTION_DOWN, root listener
+        // never sees the tap) cannot happen.
+        binding.playerView.isClickable = false
+        binding.playerView.isFocusable = false
+        binding.controlsOverlay.isClickable = false
+        gestureEngine = PlayerGestureEngine(
+            touchSlopPx = dp(16).toFloat(),
+            callbacks = object : PlayerGestureEngine.Callbacks {
+                override fun onSingleTap() {
+                    controlsBeforeFirstTap = controlsVisible
+                    if (prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)) {
+                        player?.let { if (it.isPlaying) it.pause() else it.play() }
+                        updatePlayPauseIcon()
+                        setControlsVisible(true)
+                    } else {
+                        setControlsVisible(!controlsVisible)
+                    }
+                }
 
-    private fun handleTouch(view: View, event: MotionEvent): Boolean {
-        if (locked || inPip) return true
-        val width = binding.root.width.toFloat().coerceAtLeast(1f)
-        val height = binding.root.height.toFloat().coerceAtLeast(1f)
-        // Coordinates relative to the whole screen for left/right decisions.
-        val x = event.rawX
-        val y = event.rawY
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = x
-                downY = y
-                downTime = event.eventTime
-                gestureMode = Gesture.NONE
-                seekDeltaMs = 0L
-                startBrightness = currentBrightness()
-                startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                return false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = x - downX
-                val dy = y - downY
-                if (gestureMode == Gesture.NONE &&
-                    (abs(dx) > TOUCH_SLOP || abs(dy) > TOUCH_SLOP)
-                ) {
-                    gestureMode = when {
-                        abs(dx) > abs(dy) -> Gesture.SEEK
-                        downX < width / 2 -> Gesture.BRIGHTNESS
-                        else -> Gesture.VOLUME
-                    }
-                }
-                when (gestureMode) {
-                    Gesture.SEEK -> {
-                        val duration = player?.duration ?: 0L
-                        if (duration > 0) {
-                            seekDeltaMs =
-                                ((dx / width) * MAX_SEEK_MS).toLong()
-                                    .coerceIn(-duration, duration)
-                            val target = ((player?.currentPosition ?: 0L) + seekDeltaMs)
-                                .coerceIn(0, duration)
-                            val sign = if (seekDeltaMs >= 0) "+" else "-"
-                            showSeekBubble(
-                                "$sign${FormatUtils.duration(abs(seekDeltaMs))}" +
-                                    "   ${FormatUtils.duration(target)} / " +
-                                    FormatUtils.duration(duration)
-                            )
-                        }
-                        return true
-                    }
-                    Gesture.BRIGHTNESS -> {
-                        val fraction = (-dy / height).coerceIn(-1f, 1f)
-                        val brightness =
-                            (startBrightness + fraction).coerceIn(0.01f, 1f)
-                        val params = window.attributes
-                        params.screenBrightness = brightness
-                        window.attributes = params
-                        showSideSlider(
-                            R.drawable.ic_brightness, (brightness * 100).toInt(), true
-                        )
-                        return true
-                    }
-                    Gesture.VOLUME -> {
-                        val maxVolume =
-                            audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                        val fraction = (-dy / height).coerceIn(-1f, 1f)
-                        val volume = (startVolume + fraction * maxVolume)
-                            .toInt().coerceIn(0, maxVolume)
-                        audioManager.setStreamVolume(
-                            AudioManager.STREAM_MUSIC, volume, 0
-                        )
-                        val percent = if (maxVolume > 0) volume * 100 / maxVolume else 0
-                        showSideSlider(R.drawable.ic_volume, percent, false)
-                        return true
-                    }
-                    Gesture.NONE -> return false
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val wasGesture = gestureMode != Gesture.NONE
-                if (gestureMode == Gesture.SEEK && seekDeltaMs != 0L) {
+                override fun onDoubleTapSeek(direction: Int) {
+                    // Undo the first tap's toggle, then seek +-10s.
+                    setControlsVisible(controlsBeforeFirstTap)
                     player?.let { p ->
-                        val target = (p.currentPosition + seekDeltaMs)
+                        val delta = direction * 10_000L
+                        val target = (p.currentPosition + delta)
                             .coerceIn(0, maxOf(0L, p.duration))
                         p.seekTo(target)
+                        showDoubleTapIndicator(direction < 0)
+                        handler.postDelayed({ hideIndicator() }, 600)
                     }
                 }
-                gestureMode = Gesture.NONE
-                hideIndicator()
-                hideSideSlider()
-                hideSeekBubble()
-                if (wasGesture) return true
 
-                val tapDuration = event.eventTime - downTime
-                if (tapDuration < TAP_TIMEOUT_MS) {
-                    val now = event.eventTime
-                    val isDoubleTap = now - lastTapTime < DOUBLE_TAP_MS &&
-                        abs(x - lastTapX) < width / 3
-                    if (isDoubleTap) {
-                        lastTapTime = 0L
-                        player?.let { p ->
-                            val delta = if (x < width / 2) -10_000L else 10_000L
-                            val target = (p.currentPosition + delta)
-                                .coerceIn(0, maxOf(0L, p.duration))
-                            p.seekTo(target)
-                            showDoubleTapIndicator(delta < 0)
-                            handler.postDelayed({ hideIndicator() }, 600)
-                        }
-                        return true
-                    }
-                    lastTapTime = now
-                    lastTapX = x
-                    // Single tap toggles the overlay (delayed so a double-tap
-                    // does not flicker it).
-                    handler.postDelayed({
-                        if (lastTapTime == now) {
-                            if (prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)) {
-                                player?.let { if (it.isPlaying) it.pause() else it.play() }
-                                updatePlayPauseIcon()
-                                setControlsVisible(true)
-                            } else {
-                                setControlsVisible(!controlsVisible)
-                            }
-                        }
-                    }, DOUBLE_TAP_MS)
-                    return true
+                override fun onSeekDrag(fraction: Float) {
+                    val p = player ?: return
+                    val duration = p.duration
+                    if (duration <= 0) return
+                    val deltaMs = seekDeltaFor(fraction, duration)
+                    val target = (p.currentPosition + deltaMs)
+                        .coerceIn(0, duration)
+                    val sign = if (deltaMs >= 0) "+" else "-"
+                    showSeekBubble(
+                        "$sign${FormatUtils.duration(abs(deltaMs))}" +
+                            "   ${FormatUtils.duration(target)} / " +
+                            FormatUtils.duration(duration)
+                    )
                 }
-                return false
+
+                override fun onSeekCommit(fraction: Float) {
+                    val p = player ?: return
+                    val duration = p.duration
+                    if (duration <= 0) return
+                    val target = (p.currentPosition +
+                        seekDeltaFor(fraction, duration)).coerceIn(0, duration)
+                    p.seekTo(target)
+                }
+
+                override fun onBrightnessDrag(fraction: Float) {
+                    val brightness =
+                        (startBrightness + fraction).coerceIn(0.01f, 1f)
+                    val params = window.attributes
+                    params.screenBrightness = brightness
+                    window.attributes = params
+                    showSideSlider(
+                        R.drawable.ic_brightness, (brightness * 100).toInt(), true
+                    )
+                }
+
+                override fun onVolumeDrag(fraction: Float) {
+                    val maxVolume =
+                        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    if (maxVolume <= 0) return
+                    val volume = (startVolume + fraction * maxVolume)
+                        .toInt().coerceIn(0, maxVolume)
+                    audioManager.setStreamVolume(
+                        AudioManager.STREAM_MUSIC, volume, 0
+                    )
+                    showSideSlider(
+                        R.drawable.ic_volume, volume * 100 / maxVolume, false
+                    )
+                }
+
+                override fun onDragEnd() {
+                    hideIndicator()
+                    hideSideSlider()
+                    hideSeekBubble()
+                    scheduleHide()
+                }
+            }
+        )
+    }
+
+    private fun seekDeltaFor(fraction: Float, duration: Long): Long {
+        val maxDelta = minOf(duration, MAX_SEEK_MS.toLong())
+        return (fraction * maxDelta).toLong().coerceIn(-duration, duration)
+    }
+
+    /**
+     * Every touch enters here first. Decision is made once, on ACTION_DOWN:
+     * on a visible control -> normal dispatch (button/seekbar/tool row get
+     * it); anywhere else -> gesture engine consumes the whole stream.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (inPip) return super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                gestureStream = !isControlTouch(event.rawX, event.rawY)
+                if (gestureStream) {
+                    startBrightness = currentBrightness()
+                    startVolume = audioManager
+                        .getStreamVolume(AudioManager.STREAM_MUSIC)
+                    handler.removeCallbacks(hideRunnable)
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger: abandon gesture, let controls/system have it.
+                if (gestureStream) {
+                    gestureEngine?.reset()
+                    gestureStream = false
+                    hideIndicator(); hideSideSlider(); hideSeekBubble()
+                }
+                return super.dispatchTouchEvent(event)
             }
         }
-        return false
+        if (gestureStream) {
+            if (locked) {
+                if (event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL
+                ) gestureStream = false
+                return true // locked: swallow empty-area touches
+            }
+            val engine = gestureEngine ?: return true
+            val consumed = engine.onTouch(
+                event.actionMasked, event.rawX, event.rawY, event.eventTime,
+                binding.root.width.toFloat(), binding.root.height.toFloat()
+            )
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) gestureStream = false
+            return consumed
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** True if the point lands on a visible, tappable control. */
+    private fun isControlTouch(rawX: Float, rawY: Float): Boolean {
+        if (locked) return hitTest(binding.unlockButton, rawX, rawY, 0)
+        if (!controlsVisible ||
+            binding.controlsOverlay.visibility != View.VISIBLE
+        ) {
+            // Controls hidden: only the resume pill may take touches.
+            return ::resumeToast.isInitialized && hitTest(resumeToast, rawX, rawY, 0)
+        }
+        val controls = listOf(
+            binding.backButton, binding.audioButton, binding.subtitleButton,
+            binding.hwLabel, binding.moreButton, binding.toolScroll,
+            binding.lockButton, binding.prevButton, binding.playPauseButton,
+            binding.nextButton, binding.pipButton, binding.resizeButton,
+            resumeToast
+        )
+        if (controls.any { hitTest(it, rawX, rawY, 0) }) return true
+        // Seek bar gets a fat vertical target so dragging always grabs it.
+        return hitTest(binding.seekBar, rawX, rawY, dp(28))
+    }
+
+    private fun hitTest(view: View, rawX: Float, rawY: Float, expandY: Int): Boolean {
+        if (view.visibility != View.VISIBLE || !view.isShown) return false
+        val rect = Rect()
+        if (!view.getGlobalVisibleRect(rect)) return false
+        rect.top -= expandY
+        rect.bottom += expandY
+        return rect.contains(rawX.toInt(), rawY.toInt())
     }
 
     private fun currentBrightness(): Float {
         val value = window.attributes.screenBrightness
-        return if (value in 0f..1f) value else 0.5f
+        if (value in 0f..1f) return value
+        return try {
+            val system = Settings.System.getInt(
+                contentResolver, Settings.System.SCREEN_BRIGHTNESS
+            )
+            (system / 255f).coerceIn(0.05f, 1f)
+        } catch (e: Exception) {
+            0.5f
+        }
     }
 
     private fun hideIndicator() {
@@ -2376,9 +2466,6 @@ class PlayerActivity : AppCompatActivity() {
 
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val AUTO_HIDE_MS = 3_500L
-        private const val TOUCH_SLOP = 24f
-        private const val TAP_TIMEOUT_MS = 250L
-        private const val DOUBLE_TAP_MS = 300L
         private const val MAX_SEEK_MS = 180_000f
     }
 }

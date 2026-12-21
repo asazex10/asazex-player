@@ -8,6 +8,7 @@ import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoItem
@@ -23,9 +24,28 @@ class VideoAdapter(
     var gridMode: Boolean = false
     private var videos: List<VideoItem> = emptyList()
 
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long = videos[position].id
+
     fun submitList(list: List<VideoItem>) {
+        val old = videos
+        if (old === list) return
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = list.size
+            override fun areItemsTheSame(o: Int, n: Int) = old[o].id == list[n].id
+            override fun areContentsTheSame(o: Int, n: Int) = old[o] == list[n]
+        })
         videos = list
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
+    }
+
+    override fun onViewRecycled(holder: VideoViewHolder) {
+        ThumbnailLoader.cancel(holder.thumbnail)
+        super.onViewRecycled(holder)
     }
 
     override fun getItemViewType(position: Int): Int =

@@ -99,6 +99,33 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.6
+- Player touch handling rebuilt and unit-tested: touches are now intercepted
+  at the activity level before any child view can swallow them. Single tap
+  anywhere reliably shows/hides ALL controls, double-tap left/right seeks
+  -10s/+10s, vertical drag adjusts brightness (left) / volume (right),
+  horizontal drag seeks, and the seek bar has a larger drag target.
+  Controls hide instantly (no fading overlay eating taps) and only
+  auto-hide while playing with no panel/dialog open
+
+### v1.5
+- Fixed tap-to-show-controls: while watching, a single tap anywhere now
+  reliably brings back ALL buttons (back, tools, seek bar, bottom controls)
+  immediately, and another tap hides them. Previously taps on empty areas
+  were swallowed, so once the buttons auto-hid they would not come back.
+  Double-tap on the left/right still seeks −10s/+10s without toggling the
+  controls. Controls fade in/out smoothly and no longer auto-hide while
+  paused, scrubbing, or while a panel/dialog is open
+- Smoother and faster: list screens reuse their layout manager/adapter
+  (no rebuild on every resume or keystroke), DiffUtil + stable ids for
+  folder/video/audio lists, thumbnails decoded at display size with a
+  placeholder and merged duplicate requests, cached folder grouping,
+  debounced search, no item animations, larger recycled-view pool
+- Design polish: gradient scrims behind the player top/bottom bars for
+  readability, thicker seek bar with a ringed thumb, text shadows,
+  48dp touch targets, two-tone folder icons, subtle chip outlines,
+  hardware acceleration enabled
+
 ### v1.4
 - Player screen closer to the reference system: tool row starts collapsed
   (Equalizer, Speed, Screenshot, Background Play, Screen Rotation) with a
