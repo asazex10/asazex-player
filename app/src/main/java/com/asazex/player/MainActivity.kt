@@ -1,17 +1,32 @@
 package com.asazex.player
 
 import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -20,6 +35,8 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.data.PlaybackStore
+import com.asazex.player.data.PlaylistStore
+import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityMainBinding
 import com.asazex.player.model.AudioItem
@@ -29,6 +46,10 @@ import com.asazex.player.ui.AudioAdapter
 import com.asazex.player.ui.FolderAdapter
 import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.util.FormatUtils
+import com.asazex.player.util.MediaFileOps
+import com.asazex.player.util.VideoFileTools
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -91,6 +112,28 @@ class MainActivity : AppCompatActivity() {
             render()
         }
 
+    // Pending rename awaiting the system write-permission grant (API 30+).
+    private var pendingRename: Pair<VideoItem, String>? = null
+    private val writeRequestLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val pending = pendingRename
+            pendingRename = null
+            if (result.resultCode == Activity.RESULT_OK && pending != null) {
+                applyRename(pending.first, pending.second)
+            } else if (pending != null) {
+                Toast.makeText(this, R.string.rename_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+
+    // Trash/delete confirmation (API 30+); reload the list either way.
+    private val trashLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                Toast.makeText(this, R.string.deleted_video, Toast.LENGTH_SHORT).show()
+            }
+            if (permissionGranted) loadVideos()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -112,6 +155,10 @@ class MainActivity : AppCompatActivity() {
         setupChips()
         binding.grantButton.setOnClickListener { requestVideoPermission() }
         binding.resumeFab.setOnClickListener { resumeMostRecent() }
+        binding.resumeFab.setOnLongClickListener {
+            showPlaylists()
+            true
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -230,6 +277,10 @@ class MainActivity : AppCompatActivity() {
                     render()
                     true
                 }
+                R.id.menu_playlists -> {
+                    showPlaylists()
+                    true
+                }
                 R.id.menu_about -> {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
@@ -252,44 +303,528 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
     }
 
+    /**
+     * Bottom-sheet menu exactly like the reference video: title on top, then
+     * icon+label rows — File Transfer, Lock in Private Folder, Convert to
+     * MP3, Share, Rename, Cut, Search Subtitle, Properties, Add To
+     * Playlist, Delete. Every row does real work.
+     */
     private fun showVideoMenu(video: VideoItem, anchor: View) {
-        val popup = PopupMenu(this, anchor)
-        popup.menuInflater.inflate(R.menu.video_item_menu, popup.menu)
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                R.id.menu_play -> {
-                    openPlayer(listOf(video), 0)
-                    true
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val sheet = BottomSheetDialog(this)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_bottom_sheet)
+            setPadding(0, dp(10), 0, dp(16))
+        }
+        // Drag handle
+        container.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#3D5A76"))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(10)
+            }
+        })
+        // Title (video name, single line like the reference)
+        container.addView(TextView(this).apply {
+            text = video.title
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(20), dp(4), dp(20), dp(12))
+        })
+
+        val rows = listOf(
+            Triple(R.drawable.ic_transfer, R.string.menu_file_transfer) {
+                shareVideoFile(video)
+            },
+            Triple(R.drawable.ic_lock, R.string.menu_lock_private) {
+                lockInPrivateFolder(video)
+            },
+            Triple(R.drawable.ic_headphones, R.string.menu_convert_mp3) {
+                convertToMp3(video)
+            },
+            Triple(R.drawable.ic_share, R.string.menu_share) {
+                shareVideoFile(video)
+            },
+            Triple(R.drawable.ic_rename, R.string.menu_rename) {
+                showRenameDialog(video)
+            },
+            Triple(R.drawable.ic_cut, R.string.menu_cut) {
+                showCutDialog(video)
+            },
+            Triple(R.drawable.ic_subtitle, R.string.menu_search_subtitle) {
+                searchSubtitle(video)
+            },
+            Triple(R.drawable.ic_info, R.string.menu_properties) {
+                showProperties(video)
+            },
+            Triple(R.drawable.ic_playlist, R.string.menu_add_playlist) {
+                showAddToPlaylist(video)
+            },
+            Triple(R.drawable.ic_delete, R.string.menu_delete) {
+                confirmDeleteVideo(video)
+            }
+        )
+
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for ((iconRes, labelRes, action) in rows) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(20), dp(14), dp(20), dp(14))
+                isClickable = true
+                isFocusable = true
+                val outValue = android.util.TypedValue()
+                context.theme.resolveAttribute(
+                    android.R.attr.selectableItemBackground, outValue, true
+                )
+                setBackgroundResource(outValue.resourceId)
+                setOnClickListener {
+                    sheet.dismiss()
+                    action()
                 }
-                R.id.menu_details -> {
+            }
+            row.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                    marginEnd = dp(18)
+                }
+            })
+            row.addView(TextView(this).apply {
+                setText(labelRes)
+                setTextColor(Color.WHITE)
+                textSize = 16f
+            })
+            list.addView(row)
+        }
+        scroll.addView(list)
+        container.addView(scroll)
+        sheet.setContentView(container)
+        sheet.show()
+    }
+
+    private fun shareVideoFile(video: VideoItem) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "video/*"
+            putExtra(Intent.EXTRA_STREAM, video.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
+    }
+
+    private fun lockInPrivateFolder(video: VideoItem) {
+        if (!VaultAccountStore(this).hasAccount) {
+            Toast.makeText(this, R.string.lock_private_no_account, Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, VaultActivity::class.java))
+            return
+        }
+        val progress = showProgressDialog(getString(R.string.menu_lock_private))
+        executor.execute {
+            var ok = false
+            try {
+                val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+                val safe = video.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
+                contentResolver.openInputStream(video.uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                ok = dest.length() > 0
+                if (!ok) dest.delete()
+            } catch (e: Exception) {
+                ok = false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                if (ok) {
+                    Toast.makeText(this, R.string.lock_private_done, Toast.LENGTH_SHORT).show()
                     AlertDialog.Builder(this)
-                        .setTitle(R.string.menu_details)
-                        .setMessage(
-                            getString(
-                                R.string.video_details,
-                                video.title,
-                                FormatUtils.duration(video.durationMs),
-                                FormatUtils.fileSize(video.sizeBytes),
-                                video.bucketName
-                            )
-                        )
-                        .setPositiveButton(R.string.ok, null)
+                        .setTitle(R.string.vault_remove_originals_title)
+                        .setMessage(R.string.vault_remove_originals_msg)
+                        .setPositiveButton(R.string.vault_remove) { _, _ ->
+                            trashVideos(listOf(video.uri))
+                        }
+                        .setNegativeButton(R.string.vault_keep, null)
                         .show()
-                    true
+                } else {
+                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
                 }
-                R.id.menu_share -> {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "video/*"
-                        putExtra(Intent.EXTRA_STREAM, video.uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
-                    true
-                }
-                else -> false
             }
         }
-        popup.show()
+    }
+
+    private fun convertToMp3(video: VideoItem) {
+        val progress = showProgressDialog(getString(R.string.converting_audio))
+        executor.execute {
+            try {
+                val result = VideoFileTools.extractAudio(this, video) { percent ->
+                    runOnUiThread { progress.updateProgress("${getString(R.string.converting_audio)} $percent%") }
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    Toast.makeText(
+                        this,
+                        getString(R.string.convert_done_m4a, result.displayName),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    audioLoaded = false
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    Toast.makeText(
+                        this,
+                        getString(R.string.convert_failed, e.message ?: "error"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showRenameDialog(video: VideoItem) {
+        val input = EditText(this).apply {
+            setText(video.title)
+            setSelection(video.title.substringBeforeLast('.', video.title).length)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val newName = input.text.toString().trim()
+                if (newName.isNotEmpty() && newName != video.title) {
+                    renameVideo(video, newName)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun renameVideo(video: VideoItem, newName: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Scoped storage: ask the system for write access to this file.
+            pendingRename = video to newName
+            try {
+                val pendingIntent =
+                    MediaStore.createWriteRequest(contentResolver, listOf(video.uri))
+                writeRequestLauncher.launch(
+                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                )
+            } catch (e: Exception) {
+                pendingRename = null
+                applyRename(video, newName)
+            }
+        } else {
+            applyRename(video, newName)
+        }
+    }
+
+    private fun applyRename(video: VideoItem, newName: String) {
+        executor.execute {
+            val ok = try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                }
+                contentResolver.update(video.uri, values, null, null) > 0
+            } catch (e: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                Toast.makeText(
+                    this,
+                    if (ok) R.string.renamed else R.string.rename_failed,
+                    Toast.LENGTH_LONG
+                ).show()
+                if (ok && permissionGranted) loadVideos()
+            }
+        }
+    }
+
+    private fun showCutDialog(video: VideoItem) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        container.addView(TextView(this).apply {
+            text = getString(R.string.cut_hint) +
+                "\n${getString(R.string.menu_details)}: ${FormatUtils.duration(video.durationMs)}"
+            textSize = 13f
+        })
+        val startInput = EditText(this).apply {
+            hint = getString(R.string.cut_start)
+            setText("0:00")
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val endInput = EditText(this).apply {
+            hint = getString(R.string.cut_end)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        container.addView(startInput)
+        container.addView(endInput)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_cut)
+            .setView(container)
+            .setPositiveButton(R.string.menu_cut) { _, _ ->
+                when (val result = MediaFileOps.validateCutRange(
+                    startInput.text.toString(), endInput.text.toString(), video.durationMs
+                )) {
+                    is MediaFileOps.CutValidation.Error ->
+                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    is MediaFileOps.CutValidation.Ok ->
+                        cutVideo(video, result.startMs, result.endMs)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun cutVideo(video: VideoItem, startMs: Long, endMs: Long) {
+        val progress = showProgressDialog(getString(R.string.cutting_video))
+        executor.execute {
+            try {
+                val name = VideoFileTools.trimVideo(this, video, startMs, endMs) { percent ->
+                    runOnUiThread { progress.updateProgress("${getString(R.string.cutting_video)} $percent%") }
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    Toast.makeText(
+                        this, getString(R.string.cut_done, name), Toast.LENGTH_LONG
+                    ).show()
+                    if (permissionGranted) loadVideos()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    progress.dismiss()
+                    Toast.makeText(
+                        this,
+                        getString(R.string.cut_failed, e.message ?: "error"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun searchSubtitle(video: VideoItem) {
+        val progress = showProgressDialog(getString(R.string.subtitle_searching))
+        executor.execute {
+            val results = try {
+                VideoFileTools.searchLocalSubtitles(this, video)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                if (results.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.menu_search_subtitle)
+                        .setMessage(R.string.subtitle_none)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.subtitle_found_title)
+                        .setItems(results.map { it.name }.toTypedArray()) { _, which ->
+                            val chosen = results[which]
+                            val intent = Intent(this, PlayerActivity::class.java).apply {
+                                putExtra(
+                                    PlayerActivity.EXTRA_VIDEO_IDS,
+                                    longArrayOf(video.id)
+                                )
+                                putExtra(PlayerActivity.EXTRA_INDEX, 0)
+                                putExtra(
+                                    PlayerActivity.EXTRA_MEDIA_TYPE,
+                                    PlayerActivity.MEDIA_VIDEO
+                                )
+                                putExtra(
+                                    PlayerActivity.EXTRA_SUBTITLE_URI,
+                                    chosen.uri.toString()
+                                )
+                                putExtra(PlayerActivity.EXTRA_SUBTITLE_NAME, chosen.name)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(intent)
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun showProperties(video: VideoItem) {
+        executor.execute {
+            val text = try {
+                VideoFileTools.propertiesText(this, video)
+            } catch (e: Exception) {
+                "${video.title}\n${FormatUtils.duration(video.durationMs)}"
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.properties_title)
+                    .setMessage(text)
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showAddToPlaylist(video: VideoItem) {
+        val store = PlaylistStore(this)
+        val playlists = store.playlists()
+        val labels = playlists.map {
+            getString(R.string.playlist_count, it.name, it.videoIds.size)
+        } + getString(R.string.playlist_new)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_add_playlist)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < playlists.size) {
+                    store.addVideo(playlists[which].name, video.id)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.playlist_added, playlists[which].name),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    val input = EditText(this).apply {
+                        hint = getString(R.string.playlist_name_hint)
+                        inputType = InputType.TYPE_CLASS_TEXT
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.playlist_new)
+                        .setView(input)
+                        .setPositiveButton(R.string.ok) { _, _ ->
+                            val name = input.text.toString().trim()
+                            if (name.isNotEmpty()) {
+                                store.addVideo(name, video.id)
+                                Toast.makeText(
+                                    this,
+                                    getString(R.string.playlist_added, name),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPlaylists() {
+        val playlists = PlaylistStore(this).playlists()
+        if (playlists.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.menu_playlists)
+                .setMessage(R.string.playlist_empty)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+            return
+        }
+        val labels = playlists.map {
+            getString(R.string.playlist_count, it.name, it.videoIds.size)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_playlists)
+            .setItems(labels.toTypedArray()) { _, which ->
+                val byId = allVideos.associateBy { it.id }
+                val videos = playlists[which].videoIds.mapNotNull { byId[it] }
+                if (videos.isEmpty()) {
+                    Toast.makeText(this, R.string.no_videos, Toast.LENGTH_SHORT).show()
+                } else {
+                    openPlayer(videos, 0)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmDeleteVideo(video: VideoItem) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_video_title)
+            .setMessage(getString(R.string.delete_video_msg, video.title))
+            .setPositiveButton(R.string.menu_delete) { _, _ -> trashVideos(listOf(video.uri)) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun trashVideos(uris: List<Uri>) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
+                trashLauncher.launch(
+                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                )
+            } else {
+                executor.execute {
+                    var deleted = 0
+                    for (uri in uris) {
+                        try {
+                            deleted += contentResolver.delete(uri, null, null)
+                        } catch (e: Exception) {
+                            // Keep going; reload shows the real state.
+                        }
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        if (deleted > 0) {
+                            Toast.makeText(
+                                this, R.string.deleted_video, Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        if (permissionGranted) loadVideos()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showProgressDialog(message: String): AlertDialog {
+        val density = resources.displayMetrics.density
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val pad = (20 * density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        container.addView(ProgressBar(this))
+        val label = TextView(this).apply {
+            text = message
+            setPadding((16 * density).toInt(), 0, 0, 0)
+        }
+        container.addView(label)
+        val dialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+        progressLabels[dialog] = label
+        return dialog
+    }
+
+    private val progressLabels = mutableMapOf<AlertDialog, TextView>()
+
+    private fun AlertDialog.updateProgress(text: String) {
+        progressLabels[this]?.text = text
     }
 
     private fun resumeMostRecent() {

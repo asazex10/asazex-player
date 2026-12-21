@@ -279,9 +279,35 @@ class PlayerActivity : AppCompatActivity() {
                 MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
             }
         }
-        mediaItems = items
+        // Subtitle chosen from the video list's "Search Subtitle" menu:
+        // attach it to the starting item before playback begins.
+        val subtitleUri = intent.getStringExtra(EXTRA_SUBTITLE_URI)
+        val itemsWithSubtitle = if (!subtitleUri.isNullOrBlank() && items.isNotEmpty()) {
+            val name = (intent.getStringExtra(EXTRA_SUBTITLE_NAME) ?: subtitleUri)
+                .lowercase(Locale.US)
+            val mime = when {
+                name.endsWith(".vtt") -> androidx.media3.common.MimeTypes.TEXT_VTT
+                name.endsWith(".ass") || name.endsWith(".ssa") -> "text/x-ssa"
+                else -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+            }
+            val subtitle = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUri))
+                .setMimeType(mime)
+                .setLanguage("und")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            items.mapIndexed { index, item ->
+                if (index == startIndex) {
+                    item.buildUpon().setSubtitleConfigurations(listOf(subtitle)).build()
+                } else {
+                    item
+                }
+            }
+        } else {
+            items
+        }
+        mediaItems = itemsWithSubtitle
         val resumeMs = store.resumePosition(currentMediaKey(startIndex))
-        exoPlayer.setMediaItems(items, startIndex, resumeMs)
+        exoPlayer.setMediaItems(itemsWithSubtitle, startIndex, resumeMs)
         if (resumeMs > 5_000L) showResumeToast(startIndex)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -2383,6 +2409,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_MEDIA_TYPE = "extra_media_type"
         const val EXTRA_URIS = "extra_uris"
         const val EXTRA_TITLES = "extra_titles"
+        const val EXTRA_SUBTITLE_URI = "extra_subtitle_uri"
+        const val EXTRA_SUBTITLE_NAME = "extra_subtitle_name"
         const val MEDIA_VIDEO = "video"
         const val MEDIA_AUDIO = "audio"
 

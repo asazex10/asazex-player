@@ -12,6 +12,9 @@
             android:title="@string/sort_by_size" />
     </group>
     <item
+        android:id="@+id/menu_playlists"
+        android:title="@string/menu_playlists" />
+    <item
         android:id="@+id/menu_about"
         android:title="@string/about" />
 </menu>

@@ -99,6 +99,20 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.8
+- Video list 3-dot menu is now a bottom sheet like the reference system:
+  File Transfer, Lock in Private Folder, Convert to MP3, Share, Rename,
+  Cut, Search Subtitle, Properties, Add To Playlist, Delete — every item
+  works. Convert extracts the audio to Music/NSPlayer as .m4a (Android has
+  no MP3 encoder; same quality, and the app says so). Cut trims a clip to
+  Movies/NSPlayer starting at the nearest keyframe. Search Subtitle looks
+  for subtitle files already on the phone (no online search — the app has
+  no internet permission) and attaches the chosen one in the player.
+  Playlists are local; open them from the settings menu or by long-pressing
+  the blue play button.
+- Player touch system from v1.7 unchanged (tap shows/hides all controls,
+  every button works, brightness/volume/seek gestures, PiP, resume pill).
+
 ### v1.7
 - Fixed dead buttons: v1.6's manual touch hit-testing misclassified button
   taps as gestures, so no button (and not even the phone back button flow)
