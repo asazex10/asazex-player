@@ -184,7 +184,22 @@ class MainActivity : AppCompatActivity() {
         // the player, without rebuilding the whole list/layout.
         if (permissionGranted && !loading && allVideos.isNotEmpty()) {
             if (binding.recycler.adapter === videoAdapter) {
-                videoAdapter.notifyDataSetChanged()
+                // Rebind only the visible rows (resume bars), not the
+                // whole list (v1.9).
+                val lm = binding.recycler.layoutManager
+                val first = when (lm) {
+                    is GridLayoutManager -> lm.findFirstVisibleItemPosition()
+                    is LinearLayoutManager -> lm.findFirstVisibleItemPosition()
+                    else -> 0
+                }
+                val last = when (lm) {
+                    is GridLayoutManager -> lm.findLastVisibleItemPosition()
+                    is LinearLayoutManager -> lm.findLastVisibleItemPosition()
+                    else -> videoAdapter.itemCount - 1
+                }
+                if (first >= 0 && last >= first) {
+                    videoAdapter.notifyItemRangeChanged(first, last - first + 1)
+                }
             }
         }
     }
@@ -274,6 +289,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     getSharedPreferences(PREFS_UI, MODE_PRIVATE)
                         .edit().putInt(KEY_SORT, sort.ordinal).apply()
+                    // Refresh the open folder so its list uses the new sort
+                    selectedFolder?.let { current ->
+                        selectedFolder = folders().firstOrNull {
+                            it.bucketId == current.bucketId
+                        } ?: current
+                    }
                     render()
                     true
                 }
@@ -890,6 +911,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 allVideos = videos
+                sortedAllCache = null
                 foldersDirty = true
                 loading = false
                 binding.progress.visibility = View.GONE
@@ -937,6 +959,18 @@ class MainActivity : AppCompatActivity() {
         binding.recycler.layoutManager =
             if (grid) GridLayoutManager(this, 3) else LinearLayoutManager(this)
         binding.recycler.adapter = adapter
+    }
+
+    private var sortedAllCache: List<VideoItem>? = null
+    private var sortedAllCacheSort: Sort? = null
+
+    private fun sortedAll(): List<VideoItem> {
+        val cached = sortedAllCache
+        if (cached != null && sortedAllCacheSort == sort) return cached
+        val result = sorted(allVideos)
+        sortedAllCache = result
+        sortedAllCacheSort = sort
+        return result
     }
 
     private fun sorted(videos: List<VideoItem>): List<VideoItem> = when (sort) {
@@ -1029,10 +1063,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     else -> allVideos
                 }
-                val list = if (screen == Screen.RECENT) {
-                    filtered(base)
-                } else {
-                    sorted(filtered(base))
+                val list = when {
+                    screen == Screen.RECENT -> filtered(base)
+                    // All Videos with no search: reuse cached sort (v1.9)
+                    screen == Screen.ALL_VIDEOS && query.isBlank() -> sortedAll()
+                    screen == Screen.FOLDER_VIDEOS && query.isBlank() -> base
+                    else -> sorted(filtered(base))
                 }
                 if (videoAdapter.gridMode != gridMode) {
                     videoAdapter.gridMode = gridMode
@@ -1069,6 +1105,7 @@ class MainActivity : AppCompatActivity() {
     private fun openPlayer(videos: List<VideoItem>, index: Int) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_VIDEO_IDS, videos.map { it.id }.toLongArray())
+            putExtra(PlayerActivity.EXTRA_TITLES, videos.map { it.title }.toTypedArray())
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_VIDEO)
         }
@@ -1078,6 +1115,7 @@ class MainActivity : AppCompatActivity() {
     private fun openAudioPlayer(audio: List<AudioItem>, index: Int) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_VIDEO_IDS, audio.map { it.id }.toLongArray())
+            putExtra(PlayerActivity.EXTRA_TITLES, audio.map { it.title }.toTypedArray())
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_AUDIO)
         }

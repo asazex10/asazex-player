@@ -3,11 +3,9 @@ package com.asazex.player.data
 import android.content.ContentUris
 import android.content.ContentResolver
 import android.os.Build
-import android.os.Environment
 import android.provider.MediaStore
 import com.asazex.player.model.AudioItem
 import com.asazex.player.model.VideoItem
-import java.io.File
 
 object VideoRepository {
 
@@ -29,6 +27,9 @@ object VideoRepository {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Video.Media.RELATIVE_PATH)
         }
+        // v1.9: one query for all .srt names instead of two File.exists()
+        // disk stats per video (very slow on scoped storage).
+        val srtKeys = querySrtKeys(resolver)
         val videos = mutableListOf<VideoItem>()
         resolver.query(
             collection,
@@ -75,7 +76,7 @@ object VideoRepository {
                         width = cursor.getInt(widthCol),
                         height = cursor.getInt(heightCol),
                         dateAddedSec = cursor.getLong(addedCol),
-                        hasSrt = hasExternalSrt(relativePath, title)
+                        hasSrt = srtKey(relativePath, title) in srtKeys
                     )
                 )
             }
@@ -83,20 +84,39 @@ object VideoRepository {
         return videos
     }
 
+    private fun srtKey(relativePath: String?, displayName: String): String {
+        val base = displayName.substringBeforeLast('.', displayName).lowercase()
+        return (relativePath ?: "").lowercase() + "|" + base
+    }
+
     /**
-     * Best-effort check for a "<same name>.srt" file next to the video.
-     * Scoped storage may hide non-media files, in which case this returns false.
+     * All ".srt" files known to MediaStore, as "relativePath|basename"
+     * keys, fetched in ONE query. Best effort: scoped storage may hide
+     * some files, in which case the SRT badge simply does not show.
      */
-    private fun hasExternalSrt(relativePath: String?, displayName: String): Boolean {
-        if (relativePath.isNullOrBlank()) return false
-        val base = displayName.substringBeforeLast('.', displayName)
-        if (base.isBlank()) return false
-        return try {
-            val dir = File(Environment.getExternalStorageDirectory(), relativePath)
-            File(dir, "$base.srt").exists() || File(dir, "$base.SRT").exists()
+    private fun querySrtKeys(resolver: ContentResolver): Set<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptySet()
+        val keys = HashSet<String>()
+        try {
+            resolver.query(
+                MediaStore.Files.getContentUri("external"),
+                arrayOf(
+                    MediaStore.Files.FileColumns.DISPLAY_NAME,
+                    MediaStore.Files.FileColumns.RELATIVE_PATH
+                ),
+                MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?",
+                arrayOf("%.srt"),
+                null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0) ?: continue
+                    keys.add(srtKey(cursor.getString(1), name))
+                }
+            }
         } catch (e: Exception) {
-            false
+            // Badge is cosmetic; never fail the video query for it.
         }
+        return keys
     }
 
     /** Queries all audio files visible through MediaStore. Call from a background thread. */

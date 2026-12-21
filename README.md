@@ -99,6 +99,18 @@ license file if you redistribute it.
 
 ## Changelog
 
+### v1.9
+- Player design refresh: clean outline icons everywhere (no more filled
+  blue circles — active tools show a blue tint + small dot), thin 3dp seek
+  bar with a small round thumb, and 00:21-style time labels.
+- Performance: video query no longer stats the disk twice per file for the
+  SRT badge (one MediaStore query instead), list rows use precomputed
+  strings, thumbnails decode at exact size, returning from the player
+  rebinds only visible rows, the player opens without a MediaStore title
+  query, progress updates skip while controls are hidden, video renders
+  on a SurfaceView (screenshot now uses PixelCopy), and ExoPlayer buffers
+  are tuned for local files so playback starts and seeks faster.
+
 ### v1.8
 - Video list 3-dot menu is now a bottom sheet like the reference system:
   File Transfer, Lock in Private Folder, Convert to MP3, Share, Rename,

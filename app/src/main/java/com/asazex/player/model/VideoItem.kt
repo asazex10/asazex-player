@@ -1,6 +1,7 @@
 package com.asazex.player.model
 
 import android.net.Uri
+import com.asazex.player.util.FormatUtils
 
 data class VideoItem(
     val id: Long,
@@ -16,14 +17,24 @@ data class VideoItem(
     val dateAddedSec: Long = 0L,
     val hasSrt: Boolean = false
 ) {
-    /** True when the video was added to the device within the last 7 days. */
-    val isNew: Boolean
-        get() {
-            val added = if (dateAddedSec > 0) dateAddedSec else dateModifiedSec
-            if (added <= 0) return false
-            val nowSec = System.currentTimeMillis() / 1000
-            return nowSec - added in 0..NEW_WINDOW_SEC
+    /** True when the video was added to the device within the last 7 days.
+     *  Computed once at construction (background query thread), not per
+     *  list bind (v1.9 performance). */
+    val isNew: Boolean = run {
+        val added = if (dateAddedSec > 0) dateAddedSec else dateModifiedSec
+        added > 0 && (System.currentTimeMillis() / 1000 - added) in 0..NEW_WINDOW_SEC
+    }
+
+    /** Precomputed row strings so binding a row does no formatting. */
+    val durationText: String = FormatUtils.duration(durationMs)
+    val subtitleText: String = buildString {
+        append(FormatUtils.fileSize(sizeBytes))
+        val date = FormatUtils.date(dateModifiedSec)
+        if (date.isNotEmpty()) append("  \u2022  ").append(date)
+        if (width > 0 && height > 0) {
+            append("  \u2022  ").append(width).append("\u00d7").append(height)
         }
+    }
 
     companion object {
         const val NEW_WINDOW_SEC = 7L * 24 * 60 * 60

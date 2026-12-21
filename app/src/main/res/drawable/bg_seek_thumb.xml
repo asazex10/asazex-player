@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <size android:width="18dp" android:height="18dp" />
-    <solid android:color="@color/accent_blue" />
-    <stroke android:width="2dp" android:color="#FFFFFF" />
-</shape>
+<!-- Small round seek thumb (v1.9) with a soft shadow. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="1dp" android:top="2dp">
+        <shape android:shape="oval">
+            <size android:width="14dp" android:height="14dp" />
+            <solid android:color="#55000000" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <size android:width="14dp" android:height="14dp" />
+            <solid android:color="@color/accent_blue" />
+        </shape>
+    </item>
+</layer-list>

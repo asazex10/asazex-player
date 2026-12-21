@@ -10,7 +10,6 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import android.widget.ImageView
-import com.asazex.player.R
 import com.asazex.player.model.VideoItem
 import java.util.concurrent.Executors
 
@@ -63,7 +62,9 @@ object ThumbnailLoader {
             imageView.setImageBitmap(cached)
             return
         }
-        imageView.setImageResource(R.drawable.bg_thumbnail_placeholder)
+        // Layout background is already the placeholder; just clear the
+        // old bitmap instead of decoding a drawable on every bind.
+        imageView.setImageDrawable(null)
 
         val waiters = pending[cacheKey]
         if (waiters != null) {
@@ -75,8 +76,12 @@ object ThumbnailLoader {
         // Target size: the view's laid-out size if known, else a sane default
         // for the list thumbnail (112x64dp) / grid cell.
         val density = imageView.resources.displayMetrics.density
-        val targetW = if (imageView.width > 0) imageView.width else (160 * density).toInt()
-        val targetH = if (imageView.height > 0) imageView.height else (96 * density).toInt()
+        // List thumbnail is 112x64dp; cap decode size so a big grid cell
+        // never triggers a huge bitmap decode (v1.9).
+        val targetW = (if (imageView.width > 0) imageView.width
+            else (112 * density).toInt()).coerceAtMost(384)
+        val targetH = (if (imageView.height > 0) imageView.height
+            else (64 * density).toInt()).coerceAtMost(384)
 
         executor.execute {
             val bitmap = try {

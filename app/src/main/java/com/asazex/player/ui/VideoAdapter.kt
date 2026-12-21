@@ -12,7 +12,6 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoItem
-import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.ThumbnailLoader
 
 class VideoAdapter(
@@ -66,20 +65,10 @@ class VideoAdapter(
         val context = holder.itemView.context
         holder.title.text = video.title
         holder.title.setTextColor(
-            ContextCompat.getColor(
-                context,
-                if (video.isNew) R.color.title_new_blue else R.color.text_primary
-            )
+            if (video.isNew) holder.newTitleColor else holder.titleColor
         )
-        holder.duration.text = FormatUtils.duration(video.durationMs)
-        holder.subtitle.text = buildString {
-            append(FormatUtils.fileSize(video.sizeBytes))
-            val date = FormatUtils.date(video.dateModifiedSec)
-            if (date.isNotEmpty()) append("  \u2022  ").append(date)
-            if (video.width > 0 && video.height > 0) {
-                append("  \u2022  ").append(video.width).append("\u00d7").append(video.height)
-            }
-        }
+        holder.duration.text = video.durationText
+        holder.subtitle.text = video.subtitleText
         holder.srtBadge.visibility = if (video.hasSrt) View.VISIBLE else View.GONE
         val fraction = resumeFraction(video)
         if (fraction > 0.01f && fraction < 0.99f) {
@@ -99,6 +88,10 @@ class VideoAdapter(
     override fun getItemCount(): Int = videos.size
 
     class VideoViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        // Resolved once per holder, not on every bind (v1.9).
+        val titleColor: Int = ContextCompat.getColor(itemView.context, R.color.text_primary)
+        val newTitleColor: Int =
+            ContextCompat.getColor(itemView.context, R.color.title_new_blue)
         val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)
         val title: TextView = itemView.findViewById(R.id.title)
         val subtitle: TextView = itemView.findViewById(R.id.subtitle)

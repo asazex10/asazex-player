@@ -31,7 +31,8 @@ import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.TextureView
+import android.view.PixelCopy
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -65,6 +66,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -141,7 +143,13 @@ class PlayerActivity : AppCompatActivity() {
             if (uri != null) attachExternalAudio(uri)
         }
 
-    private class ToolViews(val container: View, val circle: FrameLayout, val label: TextView)
+    private class ToolViews(
+        val container: View,
+        val icon: ImageView?,
+        val text: TextView?,
+        val dot: View,
+        val label: TextView
+    )
     private val toolViews = mutableMapOf<String, ToolViews>()
     private var speedTextView: TextView? = null
 
@@ -256,7 +264,12 @@ class PlayerActivity : AppCompatActivity() {
                     else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                 }
             )
-        val exoPlayer = ExoPlayer.Builder(this, renderersFactory).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(10_000, 30_000, 500, 1_000)
+            .build()
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .build()
         player = exoPlayer
         binding.playerView.player = exoPlayer
         exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
@@ -361,7 +374,9 @@ class PlayerActivity : AppCompatActivity() {
         if (isAudio) "pos_audio_$id" else "pos_$id"
 
     private fun updateTitle() {
-        if (isDirect) {
+        // Titles are passed in the intent (v1.9): no MediaStore query on
+        // the main thread when the player opens or the track changes.
+        if (directTitles.isNotEmpty()) {
             val index = player?.currentMediaItemIndex ?: startIndex
             binding.videoTitle.text = directTitles.getOrNull(index) ?: ""
             return
@@ -449,6 +464,8 @@ class PlayerActivity : AppCompatActivity() {
         if (abStart >= 0 && abEnd > abStart && position >= abEnd) {
             p.seekTo(abStart)
         }
+        // v1.9: while controls are hidden there is nothing to redraw.
+        if (!controlsVisible && !scrubbing) return
         if (!scrubbing && duration > 0) {
             val progress =
                 ((position.toDouble() / duration) * 1000).toInt().coerceIn(0, 1000)
@@ -616,6 +633,8 @@ class PlayerActivity : AppCompatActivity() {
         val visibleDefs = if (toolsExpanded) toolDefs else toolDefs.filter {
             it.key in COLLAPSED_TOOLS
         }
+        // v1.9: clean outline icons, no filled circles. Active state is a
+        // blue tint + small dot under the icon (like the reference).
         for (def in visibleDefs) {
             if (def.key != KEY_CUSTOMISE &&
                 !prefs.getBoolean("show_${def.key}", true)
@@ -625,20 +644,25 @@ class PlayerActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
-                    dp(if (toolsExpanded) 72 else 64),
+                    dp(if (toolsExpanded) 72 else 60),
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
                 isClickable = true
                 isFocusable = true
+                setBackgroundResource(
+                    android.R.drawable.list_selector_background
+                )
+                background = null
             }
-            val circle = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-                setBackgroundResource(R.drawable.bg_tool_circle)
+            val iconFrame = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             }
+            var iconView: ImageView? = null
+            var textView: TextView? = null
             if (def.textIcon != null) {
                 val text = TextView(this).apply {
                     this.text = def.textIcon
-                    textSize = if (def.key == KEY_AB) 13f else 16f
+                    textSize = if (def.key == KEY_AB) 13f else 15f
                     setTextColor(Color.WHITE)
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
@@ -648,14 +672,24 @@ class PlayerActivity : AppCompatActivity() {
                     )
                 }
                 if (def.key == KEY_SPEED) speedTextView = text
-                circle.addView(text)
+                textView = text
+                iconFrame.addView(text)
             } else {
                 val icon = ImageView(this).apply {
                     setImageResource(def.iconRes)
-                    layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+                    layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
                 }
-                circle.addView(icon)
+                iconView = icon
+                iconFrame.addView(icon)
             }
+            val dot = View(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(5), dp(5), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                )
+                setBackgroundResource(R.drawable.bg_tool_dot)
+                visibility = View.INVISIBLE
+            }
+            iconFrame.addView(dot)
             val label = TextView(this).apply {
                 setText(def.labelRes)
                 textSize = 11f
@@ -665,20 +699,20 @@ class PlayerActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) }
+                ).apply { topMargin = dp(2) }
             }
-            container.addView(circle)
+            container.addView(iconFrame)
             if (toolsExpanded) container.addView(label)
             container.setOnClickListener { onToolClicked(def.key) }
             binding.toolRow.addView(container)
-            toolViews[def.key] = ToolViews(container, circle, label)
+            toolViews[def.key] = ToolViews(container, iconView, textView, dot, label)
         }
         // Expand ('>') / collapse ('<') button at the end of the row.
         val expandContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                dp(64), ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(60), ViewGroup.LayoutParams.WRAP_CONTENT
             )
             isClickable = true
             isFocusable = true
@@ -686,17 +720,16 @@ class PlayerActivity : AppCompatActivity() {
                 if (toolsExpanded) R.string.collapse_tools else R.string.expand_tools
             )
         }
-        val expandCircle = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-            setBackgroundResource(R.drawable.bg_tool_circle)
+        val expandFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         }
         val expandIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_right)
             if (toolsExpanded) rotation = 180f
-            layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
+            layoutParams = FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
         }
-        expandCircle.addView(expandIcon)
-        expandContainer.addView(expandCircle)
+        expandFrame.addView(expandIcon)
+        expandContainer.addView(expandFrame)
         expandContainer.setOnClickListener {
             toolsExpanded = !toolsExpanded
             buildToolRow()
@@ -707,9 +740,12 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun setToolActive(key: String, active: Boolean) {
-        toolViews[key]?.circle?.setBackgroundResource(
-            if (active) R.drawable.bg_tool_circle_active else R.drawable.bg_tool_circle
-        )
+        val views = toolViews[key] ?: return
+        val color = if (active) ACCENT_BLUE else Color.WHITE
+        views.icon?.setColorFilter(color)
+        views.text?.setTextColor(color)
+        views.dot.visibility = if (active) View.VISIBLE else View.INVISIBLE
+        views.label.setTextColor(color)
     }
 
     private fun refreshToolStates() {
@@ -1018,12 +1054,30 @@ class PlayerActivity : AppCompatActivity() {
             toast("Screenshot needs a video")
             return
         }
-        val surface = binding.playerView.videoSurfaceView
-        val bitmap = (surface as? TextureView)?.bitmap
-        if (bitmap == null) {
+        // v1.9: video renders on a SurfaceView (faster than TextureView),
+        // so capture the frame with PixelCopy.
+        val surfaceView = binding.playerView.videoSurfaceView as? SurfaceView
+        if (surfaceView == null || surfaceView.width <= 0 || surfaceView.height <= 0) {
             toast("Screenshot failed")
             return
         }
+        val bitmap = Bitmap.createBitmap(
+            surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888
+        )
+        try {
+            PixelCopy.request(surfaceView, bitmap, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    saveScreenshot(bitmap)
+                } else {
+                    toast("Screenshot failed")
+                }
+            }, handler)
+        } catch (e: Exception) {
+            toast("Screenshot failed")
+        }
+    }
+
+    private fun saveScreenshot(bitmap: Bitmap) {
         val name = "NSPlayer_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
             .format(Date()) + ".jpg"
         Thread {
@@ -1784,15 +1838,14 @@ class PlayerActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
             }
-            val circle = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-                setBackgroundResource(R.drawable.bg_tool_circle)
+            val iconFrame = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
             }
-            circle.addView(ImageView(this).apply {
+            iconFrame.addView(ImageView(this).apply {
                 setImageResource(item.iconRes)
                 layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
             })
-            cell.addView(circle)
+            cell.addView(iconFrame)
             cell.addView(TextView(this).apply {
                 text = item.label
                 textSize = 11f
@@ -2414,6 +2467,7 @@ class PlayerActivity : AppCompatActivity() {
         const val MEDIA_VIDEO = "video"
         const val MEDIA_AUDIO = "audio"
 
+        private const val ACCENT_BLUE = 0xFF2E9BFF.toInt()
         private const val PREFS = "player_tools"
         private const val KEY_NIGHT = "night"
         private const val KEY_CUSTOMISE = "customise"

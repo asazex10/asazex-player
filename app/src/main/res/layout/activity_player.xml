@@ -11,7 +11,7 @@
         android:layout_height="match_parent"
         app:resize_mode="fit"
         app:show_buffering="when_playing"
-        app:surface_type="texture_view"
+        app:surface_type="surface_view"
         app:use_controller="false" />
 
     <!-- Night-mode warm/dim filter -->
@@ -64,7 +64,7 @@
                 android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/back"
-                android:padding="10dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_arrow_back" />
 
             <TextView
@@ -75,8 +75,7 @@
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textColor="@color/white"
-                android:textSize="16sp"
-                android:textStyle="bold"
+                android:textSize="15sp"
                 android:shadowColor="#CC000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
@@ -88,7 +87,7 @@
                 android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/audio"
-                android:padding="10dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_music" />
 
             <ImageButton
@@ -97,7 +96,7 @@
                 android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/subtitles"
-                android:padding="10dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_subtitle" />
 
             <TextView
@@ -117,7 +116,7 @@
                 android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/settings"
-                android:padding="10dp"
+                android:padding="12dp"
                 android:src="@drawable/ic_more_vert" />
         </LinearLayout>
 
@@ -167,7 +166,7 @@
                     android:layout_height="wrap_content"
                     android:text="00:00"
                     android:textColor="@color/white"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:shadowColor="#CC000000"
                     android:shadowDx="0"
                     android:shadowDy="1"
@@ -177,8 +176,10 @@
                     android:id="@+id/seekBar"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:paddingTop="16dp"
-                    android:paddingBottom="16dp"
+                    android:maxHeight="3dp"
+                    android:minHeight="3dp"
+                    android:paddingLeft="2dp"
+                    android:paddingRight="2dp"
                     android:layout_marginLeft="8dp"
                     android:layout_marginRight="8dp"
                     android:layout_weight="1"
@@ -192,7 +193,7 @@
                     android:layout_height="wrap_content"
                     android:text="-00:00"
                     android:textColor="@color/white"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:shadowColor="#CC000000"
                     android:shadowDx="0"
                     android:shadowDy="1"
@@ -225,7 +226,7 @@
                     android:layout_height="52dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/tool_previous"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:src="@drawable/ic_prev" />
 
                 <ImageButton
@@ -234,7 +235,7 @@
                     android:layout_height="64dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/tool_play_pause"
-                    android:padding="14dp"
+                    android:padding="16dp"
                     android:src="@drawable/ic_pause" />
 
                 <ImageButton
@@ -243,7 +244,7 @@
                     android:layout_height="52dp"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/tool_next"
-                    android:padding="12dp"
+                    android:padding="11dp"
                     android:src="@drawable/ic_next" />
 
                 <View
@@ -274,13 +275,13 @@
 
     <ImageButton
         android:id="@+id/unlockButton"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:layout_gravity="bottom|left"
         android:layout_margin="12dp"
         android:background="@drawable/bg_tool_circle"
         android:contentDescription="@string/tool_unlock"
-        android:padding="14dp"
+        android:padding="12dp"
         android:src="@drawable/ic_unlock"
         android:visibility="gone" />
 
