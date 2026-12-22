@@ -8,7 +8,7 @@ plugins {
 // signing is used so local builds keep working.
 val nsKeystorePath = System.getenv("NS_KEYSTORE_PATH")
 val hasNsSigningKey = !nsKeystorePath.isNullOrBlank() &&
-    java.io.File(nsKeystorePath).exists()
+    File(nsKeystorePath).exists()
 
 android {
     namespace = "com.asazex.player"
