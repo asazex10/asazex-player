@@ -303,9 +303,17 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 R.id.menu_about -> {
+                    val versionName = try {
+                        packageManager.getPackageInfo(packageName, 0).versionName
+                    } catch (e: Exception) {
+                        null
+                    }
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
-                        .setMessage(R.string.about_message)
+                        .setMessage(
+                            "NS. Player v" + (versionName ?: "2.1") +
+                                "\nA free Android video gallery and player app."
+                        )
                         .setPositiveButton(R.string.ok, null)
                         .show()
                     true

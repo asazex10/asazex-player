@@ -44,7 +44,7 @@
     <string name="no_audio">No audio files found on this device.</string>
     <string name="audio_permission_needed">NS. Player needs permission to read audio files to show your music.</string>
     <string name="about">About NS. Player</string>
-    <string name="about_message">NS. Player v1.8\nA free Android video gallery and player app.</string>
+    <string name="about_message">NS. Player v2.0\nA free Android video gallery and player app.</string>
     <string name="ok">OK</string>
     <string name="sort">Sort</string>
     <string name="video_count_one">1 video</string>

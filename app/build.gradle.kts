@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Permanent signing key: supplied only through environment variables
+// (GitHub Actions secrets in CI). When absent, the default debug
+// signing is used so local builds keep working.
+val nsKeystorePath = System.getenv("NS_KEYSTORE_PATH")
+val hasNsSigningKey = !nsKeystorePath.isNullOrBlank() &&
+    java.io.File(nsKeystorePath).exists()
+
 android {
     namespace = "com.asazex.player"
     compileSdk = 35
@@ -12,12 +19,31 @@ android {
         applicationId = "com.asazex.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 12
+        versionName = "2.1"
+    }
+
+    signingConfigs {
+        if (hasNsSigningKey) {
+            create("nsRelease") {
+                storeFile = file(nsKeystorePath!!)
+                storePassword = System.getenv("NS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("NS_KEY_ALIAS")
+                keyPassword = System.getenv("NS_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasNsSigningKey) {
+                signingConfig = signingConfigs.getByName("nsRelease")
+            }
+        }
         release {
+            if (hasNsSigningKey) {
+                signingConfig = signingConfigs.getByName("nsRelease")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

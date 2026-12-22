@@ -24,6 +24,14 @@ Original name, design, and icon; not affiliated with any other player app.
 - **Picture-in-Picture** — keep watching in a floating window
 - **Dark theme** throughout
 
+## Changelog
+
+- **v2.1** — startup/install hardening: background-play media controls can
+  never crash the app; they degrade gracefully if unavailable.
+- **v2.0** — smoother seeking (keyframe-tolerant) and lock-screen media
+  controls (seek bar, close/previous/play-pause/next) with Background Play.
+- **v1.9** — clean outline icons, thin seek bar, speed improvements.
+
 ## Download the APK
 
 No Play Store needed — the APK is built for free by GitHub Actions.
@@ -98,6 +106,20 @@ Free to use and modify for personal projects. Add your preferred open-source
 license file if you redistribute it.
 
 ## Changelog
+
+### v2.0
+- Seek no longer stalls after a small drag: seeks land on the closest
+  keyframe within 4 seconds of the target instead of decoding to the
+  exact frame, tiny drags inside 0.75s do not seek at all, dragging
+  previews only and seeks once on release, and rebuffering resumes
+  faster. Trade-off: playback may resume up to 4 seconds from the exact
+  dragged point on sparse-keyframe files.
+- Background Play now has proper lock-screen controls: a foreground
+  media service with an active media session shows thumbnail, title, a
+  draggable seek bar with elapsed/total times, and
+  close/previous/play-pause/next buttons while the screen is off.
+  Privacy Vault items show a generic title and no artwork there.
+- About (settings menu) now shows the real installed version.
 
 ### v1.9
 - Player design refresh: clean outline icons everywhere (no more filled

@@ -2,9 +2,6 @@ package com.asazex.player
 
 import android.Manifest
 import android.app.Dialog
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.ContentUris
 import android.content.ContentValues
@@ -52,8 +49,6 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -68,6 +63,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -76,6 +72,7 @@ import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
+import com.asazex.player.util.MediaControls
 import com.asazex.player.util.PlayerGestureEngine
 import java.io.File
 import java.io.FileOutputStream
@@ -120,6 +117,10 @@ class PlayerActivity : AppCompatActivity() {
     private var abEnd = -1L
     private var sleepEndAt = 0L
     private var scrubbing = false
+    private val scrubController = MediaControls.ScrubSeekController()
+    private var closedFromNotification = false
+    private var notificationArtwork: Bitmap? = null
+    private var artworkForIndex = -1
     private var toolsExpanded = false
     private var resizeIndex = 0
     private var mediaItems: List<MediaItem> = emptyList()
@@ -255,6 +256,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun initializePlayer() {
         val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
             .setExtensionRendererMode(
                 when (prefs.getString(KEY_DECODER, DECODER_HW)) {
                     DECODER_HW_PLUS ->
@@ -264,13 +266,27 @@ class PlayerActivity : AppCompatActivity() {
                     else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                 }
             )
+        // Local files: resume quickly after a seek/rebuffer instead of
+        // waiting to refill a large buffer first (v2.0 seek-stall fix).
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 30_000, 500, 1_000)
+            .setBufferDurationsMs(10_000, 30_000, 300, 400)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .build()
         player = exoPlayer
+        // v2.0: EXACT seeking made small drags stall for seconds on
+        // sparse-keyframe files (decoder decode-and-discard). Land on
+        // the closest keyframe within the tolerance window instead;
+        // playback may resume up to SEEK_TOLERANCE_MS from the exact
+        // dragged point. See MediaControls.
+        exoPlayer.setSeekParameters(
+            SeekParameters(
+                MediaControls.SEEK_TOLERANCE_MS * 1000,
+                MediaControls.SEEK_TOLERANCE_MS * 1000
+            )
+        )
         binding.playerView.player = exoPlayer
         exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
         exoPlayer.shuffleModeEnabled = shuffleOn
@@ -330,6 +346,8 @@ class PlayerActivity : AppCompatActivity() {
                 abStart = -1L
                 abEnd = -1L
                 updateTitle()
+                loadNotificationArtwork()
+                refreshMediaControls()
                 refreshToolStates()
                 if (!isAudio && !isDirect) currentVideoId()?.let { store.addRecent(it) }
             }
@@ -342,12 +360,23 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayPauseIcon()
+                refreshMediaControls()
                 if (isPlaying) scheduleHide() else handler.removeCallbacks(hideRunnable)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                // Seek landed: republish lock-screen position at once.
+                refreshMediaControls()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 updatePlayPauseIcon()
                 updateProgress()
+                refreshMediaControls()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -357,7 +386,9 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
+        PlaybackHub.controller = mediaController
         updateTitle()
+        loadNotificationArtwork()
         updatePlayPauseIcon()
         refreshToolStates()
         if (!isAudio && !isDirect) store.addRecent(videoIds[startIndex])
@@ -491,33 +522,39 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun setupSeekBar() {
+        // v2.0: dragging only previews the target; exactly one seek is
+        // committed on release (ScrubSeekController), and a drag that
+        // lands within the deadband of the current position does not
+        // seek at all, so a small drag no longer flushes the decoder
+        // and stalls playback.
         binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    val duration = player?.duration ?: 0L
-                    if (duration > 0) {
-                        val target = duration * progress / 1000
-                        binding.currentTime.text = FormatUtils.duration(target)
-                        binding.remainingTime.text =
-                            "-" + FormatUtils.duration(duration - target)
-                        showSeekBubble(
-                            FormatUtils.duration(target) + " / " +
-                                FormatUtils.duration(duration)
-                        )
-                    }
-                }
+                val duration = player?.duration ?: 0L
+                val target = scrubController.onDrag(progress, fromUser, duration)
+                    ?: return
+                binding.currentTime.text = FormatUtils.duration(target)
+                binding.remainingTime.text =
+                    "-" + FormatUtils.duration(duration - target)
+                showSeekBubble(
+                    FormatUtils.duration(target) + " / " +
+                        FormatUtils.duration(duration)
+                )
             }
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
                 scrubbing = true
+                scrubController.onStartTracking()
                 handler.removeCallbacks(hideRunnable)
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
                 scrubbing = false
                 hideSeekBubble()
-                val duration = player?.duration ?: 0L
-                if (duration > 0) player?.seekTo(duration * seekBar.progress / 1000)
+                val p = player
+                val target = scrubController.onRelease(
+                    seekBar.progress, p?.duration ?: 0L, p?.currentPosition ?: 0L
+                )
+                if (target != null) p?.seekTo(target)
                 scheduleHide()
             }
         })
@@ -828,7 +865,15 @@ class PlayerActivity : AppCompatActivity() {
             KEY_BACKGROUND -> {
                 backgroundPlay = !backgroundPlay
                 prefs.edit().putBoolean(KEY_BACKGROUND, backgroundPlay).apply()
-                if (backgroundPlay) requestNotificationPermission()
+                if (backgroundPlay) {
+                    requestNotificationPermission()
+                    // Start the media-controls service now, while the
+                    // app is in the foreground, so lock-screen controls
+                    // are ready when the screen goes off.
+                    PlaybackService.start(this)
+                } else {
+                    PlaybackService.stop(this)
+                }
                 toast(
                     if (backgroundPlay) "Background Play on"
                     else "Background Play off"
@@ -1131,42 +1176,115 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun showBackgroundNotification() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val manager = getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID, "Background Play",
-                        NotificationManager.IMPORTANCE_LOW
-                    )
-                )
+    // ----- Background / lock-screen media controls (v2.0) -----
+    // PlaybackService owns the MediaSession + MediaStyle notification;
+    // this controller is how it reaches the real player and playlist.
+
+    private val mediaController = object : PlaybackHub.Controller {
+        override fun play() { player?.play() }
+        override fun pause() { player?.pause() }
+        override fun togglePlayPause() {
+            player?.let { if (it.isPlaying) it.pause() else it.play() }
+        }
+        override fun next() {
+            player?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
+        }
+        override fun previous() {
+            player?.let {
+                // Like other players: restart if well into the item,
+                // otherwise go to the previous item.
+                if (it.currentPosition > 3_000L || !it.hasPreviousMediaItem()) {
+                    it.seekTo(0)
+                } else {
+                    it.seekToPreviousMediaItem()
+                }
             }
         }
-        val intent = Intent(this, PlayerActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        override fun seekTo(positionMs: Long) {
+            val p = player ?: return
+            p.seekTo(MediaControls.clampSeekTarget(positionMs, p.duration))
         }
-        val pending = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_play)
-            .setContentTitle(binding.videoTitle.text)
-            .setContentText("NS. Player is playing in the background")
-            .setContentIntent(pending)
-            .setOngoing(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
-        try {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
-        } catch (e: SecurityException) {
-            // Notification permission not granted; playback still continues.
+        override fun seekBy(deltaMs: Long) {
+            val p = player ?: return
+            p.seekTo(
+                MediaControls.clampSeekTarget(p.currentPosition + deltaMs, p.duration)
+            )
+        }
+        override fun close() {
+            closedFromNotification = true
+            player?.pause()
+            PlaybackService.stop(this@PlayerActivity)
+            finish()
+        }
+        override fun snapshot(): PlaybackHub.Snapshot? {
+            val p = player ?: return null
+            return PlaybackHub.Snapshot(
+                title = MediaControls.notificationTitle(
+                    binding.videoTitle.text?.toString(), isDirect
+                ),
+                text = MediaControls.notificationText(isDirect),
+                durationMs = p.duration,
+                positionMs = p.currentPosition,
+                isPlaying = p.isPlaying,
+                isBuffering = p.playbackState == Player.STATE_BUFFERING,
+                speed = p.playbackParameters.speed,
+                hasPrevious = p.hasPreviousMediaItem(),
+                hasNext = p.hasNextMediaItem(),
+                // Vault items: no artwork, generic title (no name leak).
+                artwork = if (isDirect) null else notificationArtwork
+            )
         }
     }
 
-    private fun hideBackgroundNotification() {
-        NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
+    /** Republish lock-screen state if the service is running. */
+    private fun refreshMediaControls() {
+        if (backgroundPlay) PlaybackService.refreshIfRunning()
+    }
+
+    /**
+     * Load the current item's thumbnail off the main thread for the
+     * lock-screen artwork. Vault (direct-URI) items get none.
+     */
+    private fun loadNotificationArtwork() {
+        if (isDirect) {
+            notificationArtwork = null
+            return
+        }
+        val index = player?.currentMediaItemIndex ?: startIndex
+        if (index == artworkForIndex && notificationArtwork != null) return
+        artworkForIndex = index
+        val id = videoIds.getOrNull(index) ?: return
+        val collection = if (isAudio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        val uri = ContentUris.withAppendedId(collection, id)
+        Thread {
+            val bitmap = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    contentResolver.loadThumbnail(
+                        uri, android.util.Size(512, 512), null
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Video.Thumbnails.getThumbnail(
+                        contentResolver, id,
+                        MediaStore.Video.Thumbnails.MINI_KIND, null
+                    )
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (bitmap != null) {
+                runOnUiThread {
+                    if (artworkForIndex == index) {
+                        notificationArtwork = bitmap
+                        refreshMediaControls()
+                    }
+                }
+            }
+        }.start()
     }
 
     // ----- Track dialogs -----
@@ -2204,10 +2322,11 @@ class PlayerActivity : AppCompatActivity() {
                     // Undo the first tap's toggle, then seek +-10s.
                     setControlsVisible(controlsBeforeFirstTap)
                     player?.let { p ->
-                        val delta = direction * 10_000L
-                        val target = (p.currentPosition + delta)
-                            .coerceIn(0, maxOf(0L, p.duration))
-                        p.seekTo(target)
+                        p.seekTo(
+                            MediaControls.stepTarget(
+                                p.currentPosition, direction, p.duration
+                            )
+                        )
                         showDoubleTapIndicator(direction < 0)
                         handler.postDelayed({ hideIndicator() }, 600)
                     }
@@ -2234,7 +2353,9 @@ class PlayerActivity : AppCompatActivity() {
                     if (duration <= 0) return
                     val target = (p.currentPosition +
                         seekDeltaFor(fraction, duration)).coerceIn(0, duration)
-                    p.seekTo(target)
+                    if (MediaControls.shouldSeek(p.currentPosition, target)) {
+                        p.seekTo(target)
+                    }
                 }
 
                 override fun onBrightnessDrag(fraction: Float) {
@@ -2408,9 +2529,12 @@ class PlayerActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         saveCurrentPosition()
-        if (inPip || isFinishing) return
+        if (inPip || isFinishing || closedFromNotification) return
         if (backgroundPlay) {
-            if (player?.isPlaying == true) showBackgroundNotification()
+            // Screen off / backgrounded: keep playing with full
+            // lock-screen controls (seek bar, prev/play-pause/next).
+            // Started here, while still foreground, per FGS rules.
+            if (player != null) PlaybackService.start(this)
         } else {
             player?.pause()
         }
@@ -2425,7 +2549,9 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        hideBackgroundNotification()
+        // Keep the media notification while background play is on,
+        // like other players; just republish fresh state.
+        refreshMediaControls()
         handler.removeCallbacks(saveRunnable)
         handler.removeCallbacks(progressRunnable)
         handler.postDelayed(saveRunnable, SAVE_INTERVAL_MS)
@@ -2435,7 +2561,10 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        hideBackgroundNotification()
+        if (PlaybackHub.controller === mediaController) {
+            PlaybackHub.controller = null
+        }
+        PlaybackService.stop(this)
         try {
             equalizer?.release()
         } catch (e: Exception) {
@@ -2504,9 +2633,6 @@ class PlayerActivity : AppCompatActivity() {
         private const val ROTATION_AUTO = 0
         private const val ROTATION_PORTRAIT = 1
         private const val ROTATION_LANDSCAPE = 2
-
-        private const val CHANNEL_ID = "background_play"
-        private const val NOTIFICATION_ID = 2001
 
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val AUTO_HIDE_MS = 3_500L
