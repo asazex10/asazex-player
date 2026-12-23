@@ -26,6 +26,14 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.3** — plays every resolution (240p–4K, no size/bitrate cap; decoder
+  fallback plus a one-time software-decoder retry when the hardware decoder
+  rejects a file — smooth 4K still depends on the phone). More containers
+  (mkv/webm/ts/mov/avi/flv/wmv) now appear in the gallery. Privacy Vault:
+  first time Gmail + password twice, after that password only; create
+  folders inside the vault and organize hidden files in them (move, rename,
+  delete folder keeping or deleting its files). Existing vault accounts and
+  hidden files keep working.
 - **v2.2** — pinch to zoom the playing video (50%–400%, centered on your
   fingers) with a percentage indicator; drag to pan while zoomed; the
   resize button or a new video resets zoom to fit.

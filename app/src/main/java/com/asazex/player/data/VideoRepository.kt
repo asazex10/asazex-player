@@ -81,7 +81,75 @@ object VideoRepository {
                 )
             }
         }
+        // v2.3: some containers (mkv/webm/ts/mov/avi/flv/wmv) are indexed
+        // by MediaStore.Files but not always by MediaStore.Video, so they
+        // never appeared in the gallery. Merge them in, de-duplicated.
+        // Whether each one plays depends on its codec (AVI/FLV/WMV are
+        // limited in ExoPlayer); listing them is still better than hiding.
+        videos.addAll(queryExtraVideoFiles(resolver, videos))
         return videos
+    }
+
+    private val EXTRA_VIDEO_EXTENSIONS =
+        listOf("mkv", "webm", "ts", "mov", "avi", "flv", "wmv", "3gp", "m4v", "mpg", "mpeg")
+
+    private fun queryExtraVideoFiles(
+        resolver: ContentResolver,
+        existing: List<VideoItem>
+    ): List<VideoItem> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        val seen = existing.map { it.title.lowercase() + "|" + it.sizeBytes }.toHashSet()
+        val extras = mutableListOf<VideoItem>()
+        try {
+            val selection = EXTRA_VIDEO_EXTENSIONS.joinToString(" OR ") {
+                MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?"
+            }
+            val args = EXTRA_VIDEO_EXTENSIONS.map { "%.$it" }.toTypedArray()
+            val collection = MediaStore.Files.getContentUri("external")
+            resolver.query(
+                collection,
+                arrayOf(
+                    MediaStore.Files.FileColumns._ID,
+                    MediaStore.Files.FileColumns.DISPLAY_NAME,
+                    MediaStore.Files.FileColumns.SIZE,
+                    MediaStore.Files.FileColumns.DATE_MODIFIED,
+                    MediaStore.Files.FileColumns.DATE_ADDED,
+                    MediaStore.Files.FileColumns.RELATIVE_PATH,
+                    MediaStore.Files.FileColumns.MIME_TYPE
+                ),
+                selection,
+                args,
+                MediaStore.Files.FileColumns.DATE_MODIFIED + " DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val title = cursor.getString(1) ?: continue
+                    val size = cursor.getLong(2)
+                    if (!seen.add(title.lowercase() + "|" + size)) continue
+                    val relativePath = cursor.getString(5)?.trim('/') ?: ""
+                    val bucket = relativePath.substringAfterLast('/', relativePath)
+                        .ifEmpty { "Unknown folder" }
+                    extras.add(
+                        VideoItem(
+                            id = cursor.getLong(0),
+                            uri = ContentUris.withAppendedId(collection, cursor.getLong(0)),
+                            title = title,
+                            durationMs = 0L,
+                            sizeBytes = size,
+                            dateModifiedSec = cursor.getLong(3),
+                            bucketId = bucket.hashCode().toLong(),
+                            bucketName = bucket,
+                            width = 0,
+                            height = 0,
+                            dateAddedSec = cursor.getLong(4),
+                            hasSrt = false
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            // Best effort only; the main video query already succeeded.
+        }
+        return extras
     }
 
     private fun srtKey(relativePath: String?, displayName: String): String {

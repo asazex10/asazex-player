@@ -26,6 +26,16 @@ class VaultAccountStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Password-only unlock (v2.3): after the first registration the user
+     * only types the password; the saved Gmail is used internally. Same
+     * salt/hash as before, so existing accounts keep working.
+     */
+    fun verifyPassword(password: String): Boolean {
+        val savedEmail = prefs.getString(KEY_EMAIL, null) ?: return false
+        return verify(savedEmail, password)
+    }
+
     fun verify(email: String, password: String): Boolean {
         val savedEmail = prefs.getString(KEY_EMAIL, null) ?: return false
         val saltHex = prefs.getString(KEY_SALT, null) ?: return false

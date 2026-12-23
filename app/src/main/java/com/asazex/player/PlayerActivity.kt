@@ -64,7 +64,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -74,6 +77,7 @@ import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaControls
 import com.asazex.player.util.PlayerGestureEngine
+import com.asazex.player.util.VaultLogic
 import com.asazex.player.util.ZoomEngine
 import java.io.File
 import java.io.FileOutputStream
@@ -95,7 +99,10 @@ class PlayerActivity : AppCompatActivity() {
     private var videoIds: LongArray = LongArray(0)
     private var directUris: Array<String> = emptyArray()
     private var directTitles: Array<String> = emptyArray()
-    private val isDirect: Boolean get() = directUris.isNotEmpty()
+    // Direct = vault files (URIs only, no MediaStore ids). The gallery
+    // passes ids AND uris (v2.3, so mkv/ts/etc. from MediaStore.Files
+    // keep their correct URI); that is not direct/vault playback.
+    private val isDirect: Boolean get() = directUris.isNotEmpty() && videoIds.isEmpty()
     private var startIndex: Int = 0
     private var mediaType: String = MEDIA_VIDEO
     private val isAudio: Boolean get() = mediaType == MEDIA_AUDIO
@@ -126,6 +133,11 @@ class PlayerActivity : AppCompatActivity() {
     private var resizeIndex = 0
     private var mediaItems: List<MediaItem> = emptyList()
     private var resumeToastShownFor = -1
+
+    // v2.3 decoder-error recovery: retry the failing item once with
+    // software-preferred decoders before giving up.
+    private var softwareRetryForIndex = -1
+    private var softwareDecodersActive = false
 
     // New overlay views (looked up by id; not in the generated binding use)
     private lateinit var centerLabel: TextView
@@ -268,18 +280,51 @@ class PlayerActivity : AppCompatActivity() {
 
     // ----- Player setup -----
 
-    private fun initializePlayer() {
+    private fun initializePlayer(
+        forceSoftwareDecoders: Boolean = false,
+        retryIndex: Int = -1,
+        retryPositionMs: Long = -1L
+    ) {
+        softwareDecodersActive = forceSoftwareDecoders
         val renderersFactory = DefaultRenderersFactory(this)
+            // Decoder fallback: if the first decoder cannot handle a
+            // stream (e.g. 4K/HEVC/10-bit), ExoPlayer tries the next one
+            // instead of failing outright.
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(
-                when (prefs.getString(KEY_DECODER, DECODER_HW)) {
-                    DECODER_HW_PLUS ->
+                when {
+                    forceSoftwareDecoders ->
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                    DECODER_SW ->
+                    prefs.getString(KEY_DECODER, DECODER_HW) == DECODER_HW_PLUS ->
+                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                    prefs.getString(KEY_DECODER, DECODER_HW) == DECODER_SW ->
                         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                     else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                 }
             )
+        if (forceSoftwareDecoders) {
+            // Prefer software (non-hardware) platform codecs: the retry
+            // path for files the hardware decoder rejects. Software 4K
+            // may be slow on weak phones, but it plays when HW cannot.
+            renderersFactory.setMediaCodecSelector(
+                MediaCodecSelector { mimeType, requiresSecure, requiresTunneling ->
+                    MediaCodecUtil.getDecoderInfos(
+                        mimeType, requiresSecure, requiresTunneling
+                    ).sortedBy { it.hardwareAccelerated }
+                }
+            )
+        }
+        // v2.3: NO resolution/bitrate cap — 240p through 4K (and above)
+        // must all be selectable; the device decoder is the only limit.
+        val trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setMaxVideoFrameRate(Int.MAX_VALUE)
+                .clearViewportSizeConstraints()
+                .setAllowMultipleAdaptiveSelections(true)
+                .build()
+        }
         // Local files: resume quickly after a seek/rebuffer instead of
         // waiting to refill a large buffer first (v2.0 seek-stall fix).
         val loadControl = DefaultLoadControl.Builder()
@@ -288,6 +333,7 @@ class PlayerActivity : AppCompatActivity() {
             .build()
         val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
+            .setTrackSelector(trackSelector)
             .build()
         player = exoPlayer
         // v2.0: EXACT seeking made small drags stall for seconds on
@@ -317,8 +363,12 @@ class PlayerActivity : AppCompatActivity() {
                     .setMediaId("direct_$index").build()
             }
         } else {
-            videoIds.map { id ->
-                val uri = ContentUris.withAppendedId(collection, id)
+            videoIds.mapIndexed { index, id ->
+                // Prefer the exact URI from the gallery (correct for
+                // MediaStore.Files rows like mkv/ts); fall back to the
+                // collection URI built from the id.
+                val uri = directUris.getOrNull(index)?.let { Uri.parse(it) }
+                    ?: ContentUris.withAppendedId(collection, id)
                 MediaItem.Builder().setUri(uri).setMediaId(id.toString()).build()
             }
         }
@@ -349,9 +399,18 @@ class PlayerActivity : AppCompatActivity() {
             items
         }
         mediaItems = itemsWithSubtitle
-        val resumeMs = store.resumePosition(currentMediaKey(startIndex))
-        exoPlayer.setMediaItems(itemsWithSubtitle, startIndex, resumeMs)
-        if (resumeMs > 5_000L) showResumeToast(startIndex)
+        val effectiveIndex = if (retryIndex >= 0) {
+            retryIndex.coerceIn(0, maxOf(0, itemsWithSubtitle.size - 1))
+        } else {
+            startIndex
+        }
+        val resumeMs = if (retryPositionMs >= 0) {
+            retryPositionMs
+        } else {
+            store.resumePosition(currentMediaKey(startIndex))
+        }
+        exoPlayer.setMediaItems(itemsWithSubtitle, effectiveIndex, resumeMs)
+        if (retryIndex < 0 && resumeMs > 5_000L) showResumeToast(startIndex)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
 
@@ -395,9 +454,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Toast.makeText(
-                    this@PlayerActivity, R.string.playback_error, Toast.LENGTH_LONG
-                ).show()
+                handlePlaybackError(error)
             }
         })
 
@@ -407,8 +464,40 @@ class PlayerActivity : AppCompatActivity() {
         updatePlayPauseIcon()
         refreshToolStates()
         if (!isAudio && !isDirect) store.addRecent(videoIds[startIndex])
+        handler.removeCallbacks(saveRunnable)
+        handler.removeCallbacks(progressRunnable)
         handler.postDelayed(saveRunnable, SAVE_INTERVAL_MS)
         handler.post(progressRunnable)
+    }
+
+    /**
+     * v2.3: a decoder failure (common with 4K/HEVC/10-bit on phones whose
+     * hardware decoder cannot handle the stream) retries ONCE with
+     * software-preferred decoders at the same position. If that also
+     * fails, the user gets a clear message instead of a frozen player.
+     * Whether 4K plays smoothly still depends on the phone's hardware.
+     */
+    private fun handlePlaybackError(error: PlaybackException) {
+        val p = player
+        val decoderError = error.errorCode in DECODER_ERROR_CODES
+        val index = p?.currentMediaItemIndex ?: startIndex
+        if (decoderError && !softwareDecodersActive && softwareRetryForIndex != index) {
+            softwareRetryForIndex = index
+            val position = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            Toast.makeText(this, R.string.playback_retrying, Toast.LENGTH_SHORT).show()
+            handler.post {
+                saveCurrentPosition()
+                player?.release()
+                player = null
+                initializePlayer(
+                    forceSoftwareDecoders = true,
+                    retryIndex = index,
+                    retryPositionMs = position
+                )
+            }
+        } else {
+            Toast.makeText(this, R.string.playback_cannot_play, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun currentVideoId(): Long? {
@@ -2171,7 +2260,11 @@ class PlayerActivity : AppCompatActivity() {
             append(binding.videoTitle.text)
             append("\n\nDuration: ").append(FormatUtils.duration(p.duration))
             if (sizeText.isNotEmpty()) append("\nSize: ").append(sizeText)
-            if (videoWidth > 0) append("\nResolution: ${videoWidth}×$videoHeight")
+            if (videoWidth > 0) {
+                append("\nResolution: ${videoWidth}×$videoHeight")
+                val quality = VaultLogic.qualityLabel(videoWidth, videoHeight)
+                if (quality.isNotEmpty()) append(" ($quality)")
+            }
             videoFormat?.codecs?.let { append("\nVideo codec: ").append(it) }
             audioFormat?.codecs?.let { append("\nAudio codec: ").append(it) }
             append("\nSpeed: ").append(
@@ -2190,9 +2283,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun currentMediaUri(): Uri? {
         val index = player?.currentMediaItemIndex ?: return null
-        if (isDirect) {
-            return directUris.getOrNull(index)?.let { Uri.parse(it) }
-        }
+        directUris.getOrNull(index)?.let { return Uri.parse(it) }
+        if (isDirect) return null
         val id = videoIds.getOrNull(index) ?: return null
         val collection = if (isAudio) {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -2771,6 +2863,13 @@ class PlayerActivity : AppCompatActivity() {
         private const val DECODER_HW = "HW"
         private const val DECODER_HW_PLUS = "HW+"
         private const val DECODER_SW = "SW"
+        private val DECODER_ERROR_CODES = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+        )
         private val COLLAPSED_TOOLS = setOf(
             KEY_EQUALIZER, KEY_SPEED, KEY_SCREENSHOT, KEY_BACKGROUND, KEY_ROTATION
         )

@@ -10,8 +10,10 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Patterns
 import android.view.View
+import android.widget.EditText
 import android.widget.PopupMenu
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -19,8 +21,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.databinding.ActivityVaultBinding
+import com.asazex.player.model.VaultEntry
+import com.asazex.player.model.VaultFolderItem
 import com.asazex.player.model.VaultItem
 import com.asazex.player.ui.VaultAdapter
+import com.asazex.player.util.VaultLogic
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -38,9 +43,15 @@ class VaultActivity : AppCompatActivity() {
     private var unlocked = false
     private var items: List<VaultItem> = emptyList()
 
+    // v2.3 vault folders: null = main vault root, otherwise the open folder.
+    private var currentFolder: VaultFolderItem? = null
+    private val currentDir: File get() = currentFolder?.dir ?: vaultDir
+
     private val adapter = VaultAdapter(
         onClick = { item -> openItem(item) },
-        onMenu = { item, anchor -> showItemMenu(item, anchor) }
+        onMenu = { item, anchor -> showItemMenu(item, anchor) },
+        onFolderClick = { folder -> openFolder(folder) },
+        onFolderMenu = { folder, anchor -> showFolderMenu(folder, anchor) }
     )
 
     private val pickerLauncher =
@@ -63,8 +74,12 @@ class VaultActivity : AppCompatActivity() {
 
         binding.vaultRecycler.layoutManager = GridLayoutManager(this, 3)
         binding.vaultRecycler.adapter = adapter
-        binding.vaultBack.setOnClickListener { finish() }
+        binding.vaultBack.setOnClickListener { goBack() }
         binding.lockButton.setOnClickListener { lock() }
+        binding.newFolderButton.setOnClickListener { showCreateFolderDialog() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = goBack()
+        })
         binding.addButton.setOnClickListener {
             pickerOpen = true
             pickerLauncher.launch(arrayOf("image/*", "video/*"))
@@ -99,43 +114,81 @@ class VaultActivity : AppCompatActivity() {
 
     private fun showAuth() {
         unlocked = false
+        currentFolder = null
         binding.authContainer.visibility = View.VISIBLE
         binding.vaultContainer.visibility = View.GONE
         binding.addButton.visibility = View.GONE
         binding.authError.visibility = View.GONE
         binding.passwordInput.text?.clear()
         binding.confirmInput.text?.clear()
-        if (account.hasAccount) {
-            binding.authTitle.setText(R.string.vault_login_title)
-            binding.authButton.setText(R.string.vault_login)
-            binding.confirmInput.visibility = View.GONE
-            account.email?.let { binding.emailInput.setText(it) }
-        } else {
-            binding.authTitle.setText(R.string.vault_register_title)
-            binding.authButton.setText(R.string.vault_create_account)
-            binding.confirmInput.visibility = View.VISIBLE
+        // v2.3 entry flow: FIRST time = Gmail + password twice (confirm).
+        // Every time after that = password only, no Gmail typing.
+        when (VaultLogic.authMode(account.hasAccount)) {
+            VaultLogic.AuthMode.LOGIN_PASSWORD_ONLY -> {
+                binding.authTitle.setText(R.string.vault_unlock_title)
+                binding.authButton.setText(R.string.vault_unlock)
+                binding.emailInput.visibility = View.GONE
+                binding.confirmInput.visibility = View.GONE
+                binding.passwordInput.setHint(R.string.vault_password_only_hint)
+                val masked = VaultLogic.maskedEmail(account.email)
+                binding.authHint.visibility = View.VISIBLE
+                binding.authHint.text =
+                    getString(R.string.vault_account_hint, masked) +
+                        "\n" + getString(R.string.vault_forgot)
+                binding.authHint.setOnClickListener {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.vault_forgot)
+                        .setMessage(R.string.vault_forgot_msg)
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
+            }
+            VaultLogic.AuthMode.REGISTER -> {
+                binding.authTitle.setText(R.string.vault_register_title)
+                binding.authButton.setText(R.string.vault_create_account)
+                binding.emailInput.visibility = View.VISIBLE
+                binding.confirmInput.visibility = View.VISIBLE
+                binding.passwordInput.setHint(R.string.vault_password_hint)
+                binding.authHint.visibility = View.GONE
+                binding.authHint.setOnClickListener(null)
+            }
         }
     }
 
     private fun submitAuth() {
-        val email = binding.emailInput.text?.toString()?.trim().orEmpty()
         val password = binding.passwordInput.text?.toString().orEmpty()
-        when {
-            !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
-                showError(getString(R.string.vault_invalid_email))
-            password.length < 6 ->
-                showError(getString(R.string.vault_short_password))
-            account.hasAccount -> {
-                if (account.verify(email, password)) unlock()
-                else showError(getString(R.string.vault_wrong_login))
-            }
-            else -> {
-                val confirm = binding.confirmInput.text?.toString().orEmpty()
-                if (password != confirm) {
-                    showError(getString(R.string.vault_password_mismatch))
-                } else {
-                    account.register(email, password)
+        when (VaultLogic.authMode(account.hasAccount)) {
+            VaultLogic.AuthMode.LOGIN_PASSWORD_ONLY -> {
+                if (account.verifyPassword(password)) {
                     unlock()
+                } else {
+                    binding.passwordInput.text?.clear()
+                    android.animation.ObjectAnimator.ofFloat(
+                        binding.passwordInput, "translationX",
+                        0f, -18f, 18f, -12f, 12f, -6f, 6f, 0f
+                    ).setDuration(350).start()
+                    showError(getString(R.string.vault_wrong_password))
+                }
+            }
+            VaultLogic.AuthMode.REGISTER -> {
+                val email = binding.emailInput.text?.toString()?.trim().orEmpty()
+                val confirm = binding.confirmInput.text?.toString().orEmpty()
+                val error = when {
+                    !Patterns.EMAIL_ADDRESS.matcher(email).matches() ->
+                        VaultLogic.RegisterError.INVALID_EMAIL
+                    else -> VaultLogic.validateRegister(email, password, confirm)
+                }
+                when (error) {
+                    VaultLogic.RegisterError.NONE -> {
+                        account.register(email, password)
+                        unlock()
+                    }
+                    VaultLogic.RegisterError.INVALID_EMAIL ->
+                        showError(getString(R.string.vault_invalid_email))
+                    VaultLogic.RegisterError.SHORT_PASSWORD ->
+                        showError(getString(R.string.vault_short_password))
+                    VaultLogic.RegisterError.MISMATCH ->
+                        showError(getString(R.string.vault_password_mismatch))
                 }
             }
         }
@@ -156,19 +209,184 @@ class VaultActivity : AppCompatActivity() {
 
     private fun lock() {
         items = emptyList()
-        adapter.submitList(items)
+        adapter.submitEntries(emptyList())
         showAuth()
+    }
+
+    /** Back: folder -> main vault -> leave. Never traps the user. */
+    private fun goBack() {
+        if (unlocked && currentFolder != null) {
+            currentFolder = null
+            refresh()
+        } else {
+            finish()
+        }
+    }
+
+    private fun openFolder(folder: VaultFolderItem) {
+        currentFolder = folder
+        refresh()
     }
 
     // ----- Vault contents -----
 
     private fun refresh() {
-        val files = vaultDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        // Existing hidden files live in the vault root and appear as-is
+        // (migration-safe); folders are sub-directories shown first.
+        val files = currentDir.listFiles()?.filter { it.isFile } ?: emptyList()
         items = files.map { file ->
             VaultItem(file, displayName(file), isVideoFile(file.name))
         }.sortedByDescending { it.file.lastModified() }
-        adapter.submitList(items)
-        binding.vaultEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        val entries = mutableListOf<VaultEntry>()
+        if (currentFolder == null) {
+            VaultLogic.listFolders(vaultDir).forEach { folder ->
+                entries.add(
+                    VaultEntry.Folder(
+                        VaultFolderItem(folder.name, folder.dir, folder.fileCount)
+                    )
+                )
+            }
+        }
+        items.forEach { entries.add(VaultEntry.FileEntry(it)) }
+        adapter.submitEntries(entries)
+        binding.vaultTitle.text = currentFolder?.name ?: getString(R.string.vault_title)
+        binding.newFolderButton.visibility =
+            if (currentFolder == null) View.VISIBLE else View.GONE
+        binding.vaultEmpty.setText(
+            if (currentFolder == null) R.string.vault_empty else R.string.vault_empty_folder
+        )
+        binding.vaultEmpty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    // ----- Folders (v2.3) -----
+
+    private fun showCreateFolderDialog() {
+        showFolderNameDialog(R.string.vault_create_folder_title, "") { name ->
+            when (VaultLogic.createFolder(vaultDir, name)) {
+                is VaultLogic.FolderResult.Ok -> {
+                    refresh()
+                    Toast.makeText(this, R.string.vault_folder_created, Toast.LENGTH_SHORT)
+                        .show()
+                }
+                VaultLogic.FolderResult.Duplicate ->
+                    Toast.makeText(this, R.string.vault_folder_duplicate, Toast.LENGTH_LONG)
+                        .show()
+                else ->
+                    Toast.makeText(this, R.string.vault_folder_invalid, Toast.LENGTH_LONG)
+                        .show()
+            }
+        }
+    }
+
+    private fun showFolderNameDialog(titleRes: Int, initial: String, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            hint = getString(R.string.vault_folder_name_hint)
+            setText(initial)
+            setSelection(text.length)
+            setSingleLine()
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(titleRes)
+            .setView(container)
+            .setPositiveButton(R.string.vault_create) { _, _ ->
+                onOk(input.text?.toString().orEmpty())
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showFolderMenu(folder: VaultFolderItem, anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, R.string.vault_rename_folder)
+        popup.menu.add(0, 2, 1, R.string.vault_delete_folder)
+        popup.setOnMenuItemClickListener { menuItem ->
+            when (menuItem.itemId) {
+                1 -> {
+                    showFolderNameDialog(R.string.vault_rename_folder, folder.name) { name ->
+                        val result = VaultLogic.renameFolder(
+                            vaultDir,
+                            VaultLogic.VaultFolder(folder.name, folder.dir, folder.fileCount),
+                            name
+                        )
+                        when (result) {
+                            is VaultLogic.FolderResult.Ok -> refresh()
+                            VaultLogic.FolderResult.Duplicate -> Toast.makeText(
+                                this, R.string.vault_folder_duplicate, Toast.LENGTH_LONG
+                            ).show()
+                            else -> Toast.makeText(
+                                this, R.string.vault_folder_invalid, Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    true
+                }
+                2 -> { confirmDeleteFolder(folder); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun confirmDeleteFolder(folder: VaultFolderItem) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.vault_delete_folder_title, folder.name))
+            .setMessage(getString(R.string.vault_delete_folder_msg, folder.fileCount))
+            .setPositiveButton(R.string.vault_keep_files) { _, _ ->
+                deleteFolder(folder, deleteFiles = false)
+            }
+            .setNegativeButton(R.string.vault_delete_files_too) { _, _ ->
+                deleteFolder(folder, deleteFiles = true)
+            }
+            .setNeutralButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteFolder(folder: VaultFolderItem, deleteFiles: Boolean) {
+        val ok = VaultLogic.deleteFolder(
+            vaultDir,
+            VaultLogic.VaultFolder(folder.name, folder.dir, folder.fileCount),
+            deleteFiles
+        )
+        if (currentFolder?.dir == folder.dir) currentFolder = null
+        refresh()
+        Toast.makeText(
+            this,
+            if (ok) R.string.vault_folder_deleted else R.string.vault_failed,
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun showMoveDialog(item: VaultItem) {
+        val folders = VaultLogic.listFolders(vaultDir)
+        val targets = mutableListOf<Pair<String, File>>()
+        if (currentFolder != null) {
+            targets.add(getString(R.string.vault_main_vault) to vaultDir)
+        }
+        folders.filter { it.dir != currentDir }
+            .forEach { targets.add(it.name to it.dir) }
+        if (targets.isEmpty()) {
+            Toast.makeText(this, R.string.vault_create_folder_title, Toast.LENGTH_LONG).show()
+            if (currentFolder == null) showCreateFolderDialog()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_move_to_folder)
+            .setItems(targets.map { it.first }.toTypedArray()) { _, which ->
+                val moved = VaultLogic.moveFile(item.file, targets[which].second)
+                refresh()
+                Toast.makeText(
+                    this,
+                    if (moved != null) R.string.vault_moved else R.string.vault_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun displayName(file: File): String =
@@ -212,6 +430,7 @@ class VaultActivity : AppCompatActivity() {
         popup.menuInflater.inflate(R.menu.vault_item_menu, popup.menu)
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
+                R.id.menu_move -> { showMoveDialog(item); true }
                 R.id.menu_restore -> { restore(item); true }
                 R.id.menu_delete -> { confirmDelete(item); true }
                 else -> false
@@ -223,6 +442,8 @@ class VaultActivity : AppCompatActivity() {
     // ----- Import -----
 
     private fun importItems(uris: List<Uri>) {
+        // Import into the folder that is open right now (or the main vault).
+        val targetDir = currentDir
         binding.vaultProgress.visibility = View.VISIBLE
         executor.execute {
             var imported = 0
@@ -230,7 +451,7 @@ class VaultActivity : AppCompatActivity() {
                 try {
                     val name = queryDisplayName(uri) ?: "file_${System.currentTimeMillis()}"
                     val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
+                    val dest = File(targetDir, "${System.currentTimeMillis()}_$safe")
                     contentResolver.openInputStream(uri)?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                     } ?: continue

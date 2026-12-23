@@ -7,3 +7,16 @@ data class VaultItem(
     val displayName: String,
     val isVideo: Boolean
 )
+
+/** A user-created folder inside the Privacy Vault (v2.3). */
+data class VaultFolderItem(
+    val name: String,
+    val dir: File,
+    val fileCount: Int
+)
+
+/** One cell in the vault grid: either a folder or a hidden file. */
+sealed class VaultEntry {
+    data class Folder(val folder: VaultFolderItem) : VaultEntry()
+    data class FileEntry(val item: VaultItem) : VaultEntry()
+}

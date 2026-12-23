@@ -311,7 +311,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
                         .setMessage(
-                            "NS. Player v" + (versionName ?: "2.2") +
+                            "NS. Player v" + (versionName ?: "2.3") +
                                 "\nA free Android video gallery and player app."
                         )
                         .setPositiveButton(R.string.ok, null)
@@ -1113,6 +1113,12 @@ class MainActivity : AppCompatActivity() {
     private fun openPlayer(videos: List<VideoItem>, index: Int) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_VIDEO_IDS, videos.map { it.id }.toLongArray())
+            // Exact URIs too (v2.3): mkv/ts/etc. may come from
+            // MediaStore.Files, whose URI differs from MediaStore.Video.
+            putExtra(
+                PlayerActivity.EXTRA_URIS,
+                videos.map { it.uri.toString() }.toTypedArray()
+            )
             putExtra(PlayerActivity.EXTRA_TITLES, videos.map { it.title }.toTypedArray())
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_VIDEO)
