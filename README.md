@@ -26,6 +26,23 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.5** — Admin Sync ready to use: owner's Firebase project
+  (`ns-player-admin`) baked into app + web panel, no per-phone setup
+  typing. Install v2.5, create admin account on main phone, send Admin
+  UID to finish Firestore rules, accept consent on each phone.
+  Metadata only; never file contents, never any password/hash.
+
+- **v2.4** — Admin Panel / admin registry (opt-in): each phone keeps its own
+  Privacy Gmail; after accepting a clear Bengali consent notice on that
+  phone, it registers its metadata (model, vault Gmail, folder/file names,
+  counts, sizes, dates — never file contents, never any password/hash) in
+  the owner's Firebase registry. Only the admin account (main phone or the
+  web panel `docs/NS-Player-Admin-Panel.html`) can list all phones and
+  browse a phone's synced folders/files. Needs a one-time free Firebase
+  setup (`docs/ADMIN-SETUP-BN.md`, rules in `docs/firestore.rules`); until
+  configured, the app works fully offline as before. Adds the INTERNET
+  permission, used only for this opt-in sync.
+
 - **v2.3** — plays every resolution (240p–4K, no size/bitrate cap; decoder
   fallback plus a one-time software-decoder retry when the hardware decoder
   rejects a file — smooth 4K still depends on the phone). More containers

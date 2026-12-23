@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
+import com.asazex.player.data.AdminSyncManager
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.databinding.ActivityVaultBinding
 import com.asazex.player.model.VaultEntry
@@ -231,6 +232,8 @@ class VaultActivity : AppCompatActivity() {
     // ----- Vault contents -----
 
     private fun refresh() {
+        // v2.4 Admin Sync: metadata-only, opt-in, throttled + silent.
+        if (unlocked) AdminSyncManager.syncAsync(this)
         // Existing hidden files live in the vault root and appear as-is
         // (migration-safe); folders are sub-directories shown first.
         val files = currentDir.listFiles()?.filter { it.isFile } ?: emptyList()

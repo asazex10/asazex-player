@@ -34,6 +34,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.asazex.player.data.AdminSyncManager
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.PlaylistStore
 import com.asazex.player.data.VaultAccountStore
@@ -173,6 +174,8 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // v2.4 Admin Sync: opt-in only, silent, never blocks startup.
+        AdminSyncManager.syncAsync(this)
         permissionGranted = hasVideoPermission()
         if (permissionGranted) loadVideos() else requestVideoPermission()
         render()
@@ -298,6 +301,10 @@ class MainActivity : AppCompatActivity() {
                     render()
                     true
                 }
+                R.id.menu_admin_panel -> {
+                    startActivity(Intent(this, AdminActivity::class.java))
+                    true
+                }
                 R.id.menu_playlists -> {
                     showPlaylists()
                     true
@@ -311,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
                         .setMessage(
-                            "NS. Player v" + (versionName ?: "2.3") +
+                            "NS. Player v" + (versionName ?: "2.5") +
                                 "\nA free Android video gallery and player app."
                         )
                         .setPositiveButton(R.string.ok, null)

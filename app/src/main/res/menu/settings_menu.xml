@@ -15,6 +15,9 @@
         android:id="@+id/menu_playlists"
         android:title="@string/menu_playlists" />
     <item
+        android:id="@+id/menu_admin_panel"
+        android:title="@string/admin_title" />
+    <item
         android:id="@+id/menu_about"
         android:title="@string/about" />
 </menu>

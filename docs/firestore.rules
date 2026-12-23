@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// NS. Player Admin Sync — single-admin registry rules.
+//
+// Model: every consented phone signs in ANONYMOUSLY and may create/update/
+// delete ONLY its own registry document devices/{its auth uid}. The phone's
+// own vault Gmail is stored as a label (vaultGmail); no password or hash
+// exists anywhere in the database.
+//
+// Only the ADMIN account may list/read all devices. After creating the
+// admin account (Admin Panel -> Create admin account, or the web panel),
+// copy the admin UID (shown in the Admin Panel, and in Firebase Console ->
+// Authentication -> Users) and replace REPLACE_WITH_ADMIN_UID below, then
+// Publish these rules again. See docs/ADMIN-SETUP-BN.md.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.uid == 'REPLACE_WITH_ADMIN_UID';
+    }
+
+    match /devices/{deviceId} {
+      // A phone writes only its own document (doc id == its auth uid).
+      allow create, update, delete: if request.auth != null
+        && request.auth.uid == deviceId;
+      // Only the admin can see the phone list and each phone's metadata.
+      allow get, list: if isAdmin();
+      // Admin may also remove a lost/sold phone from the registry.
+      allow delete: if isAdmin();
+    }
+
+    // Everything else is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

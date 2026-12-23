@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NS. Player Admin Panel</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#0A141F;color:#F5F8FB;margin:0;padding:20px}
+  h1{font-size:24px} h2{color:#55A7FF;font-size:18px;margin-top:24px}
+  .card{background:#131E33;border-radius:12px;padding:16px;margin:12px 0}
+  input{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:8px;
+        border:1px solid #223140;background:#0E2438;color:#fff;font-size:16px}
+  button{width:100%;padding:12px;margin:6px 0;border:0;border-radius:8px;
+         background:#2E9BFF;color:#fff;font-size:16px;cursor:pointer;text-align:left}
+  button.device{background:#223140}
+  .muted{color:#8A97A5;font-size:14px}
+  .file{padding:6px 0;border-bottom:1px solid #1C2A3A;word-break:break-all}
+  #status{color:#FFD166;min-height:20px}
+</style>
+</head>
+<body>
+<h1>NS. Player Admin Panel / অ্যাডমিন প্যানেল</h1>
+<p class="muted">আপনার সব ফোন এক জায়গা থেকে দেখুন। শুধু ফাইলের নাম, ফোল্ডার, সংখ্যা
+আর সাইজ দেখা যায় — ছবি/ভিডিও ফাইল বা কোনো পাসওয়ার্ড কখনো আসে না।</p>
+
+<div class="card" id="loginCard">
+  <input id="apiKey" placeholder="Firebase API key (AIzaSy...)">
+  <input id="projectId" placeholder="Firebase Project ID">
+  <input id="email" type="email" placeholder="Admin Gmail">
+  <input id="password" type="password" placeholder="Admin password / পাসওয়ার্ড">
+  <button onclick="login()">Sign in / লগইন করুন</button>
+  <p class="muted">API key আর Project ID কোথায় পাবেন: docs/ADMIN-SETUP-BN.md দেখুন।
+  এই তথ্য শুধু এই ব্রাউজারেই থাকে।</p>
+</div>
+
+<p id="status"></p>
+<div id="devices"></div>
+<div id="detail"></div>
+
+<script>
+let session = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function status(msg){ $('status').textContent = msg; }
+function fmtTime(ms){ return ms ? new Date(ms).toLocaleString() : 'never'; }
+function fmtSize(b){
+  if (b >= 1e9) return (b/1e9).toFixed(1)+' GB';
+  if (b >= 1e6) return (b/1e6).toFixed(1)+' MB';
+  if (b >= 1e3) return Math.round(b/1e3)+' KB';
+  return b+' B';
+}
+function decode(v){
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) return (v.arrayValue.values||[]).map(decode);
+  if ('mapValue' in v){
+    const out = {};
+    for (const [k,val] of Object.entries(v.mapValue.fields||{})) out[k]=decode(val);
+    return out;
+  }
+  return null;
+}
+function decodeDoc(doc){
+  const out = { _id: (doc.name||'').split('/').pop() };
+  for (const [k,v] of Object.entries(doc.fields||{})) out[k]=decode(v);
+  return out;
+}
+async function login(){
+  const apiKey = $('apiKey').value.trim(), projectId = $('projectId').value.trim();
+  const email = $('email').value.trim(), password = $('password').value;
+  if (!apiKey || !projectId || !email || password.length < 6){
+    status('সব ঘর ঠিকমতো পূরণ করুন (পাসওয়ার্ড কমপক্ষে ৬ অক্ষর)।'); return;
+  }
+  status('লগইন হচ্ছে…');
+  try {
+    const r = await fetch(
+      'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' +
+      encodeURIComponent(apiKey),
+      {method:'POST', headers:{'Content-Type':'application/json'},
+       body: JSON.stringify({email, password, returnSecureToken:true})});
+    const data = await r.json();
+    if (!r.ok) throw new Error((data.error && data.error.message) || ('HTTP '+r.status));
+    session = {apiKey, projectId, uid: data.localId, idToken: data.idToken};
+    localStorage.setItem('nsAdminApiKey', apiKey);
+    localStorage.setItem('nsAdminProjectId', projectId);
+    $('password').value = '';
+    status('লগইন হয়েছে: ' + email);
+    await loadDevices();
+  } catch(e){ status('লগইন হয়নি: ' + e.message); }
+}
+async function firestore(path){
+  const url = 'https://firestore.googleapis.com/v1/projects/' +
+    encodeURIComponent(session.projectId) +
+    '/databases/(default)/documents/' + path;
+  const r = await fetch(url, {headers:{Authorization:'Bearer '+session.idToken}});
+  const data = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error((data.error && data.error.message) || ('HTTP '+r.status));
+  return data;
+}
+async function loadDevices(){
+  status('ফোনের তালিকা লোড হচ্ছে…');
+  try {
+    const data = await firestore('devices?pageSize=100');
+    const devices = (data.documents||[]).map(decodeDoc)
+      .sort((a,b)=>(b.lastSeenMs||0)-(a.lastSeenMs||0));
+    $('detail').innerHTML = '';
+    if (!devices.length){
+      $('devices').innerHTML = '<div class="card">এখনো কোনো ফোন সিঙ্ক হয়নি। ' +
+        'প্রতিটা ফোনে Admin Panel খুলে একই অ্যাডমিন Gmail দিয়ে লগইন করুন।</div>';
+      status(''); return;
+    }
+    $('devices').innerHTML = '<h2>আমার ফোনগুলো ('+devices.length+')</h2>' +
+      devices.map(d =>
+        '<button class="device" onclick="loadDetail(\''+esc(d._id)+'\')">' +
+        '📱 '+esc(d.manufacturer)+' '+esc(d.model)+'<br>' +
+        '<span class="muted">Android '+esc(d.androidVersion)+
+        ' • NS. Player v'+esc(d.appVersion)+'<br>' +
+        'Privacy Gmail: '+esc(d.vaultGmail||d.vaultEmail||'—')+'<br>' +
+        'Privacy: '+(d.vaultFolderCount||0)+' folders, '+(d.vaultFileCount||0)+
+        ' files • Gallery videos: '+(d.galleryVideoCount||0)+'<br>' +
+        'Last seen: '+fmtTime(d.lastSeenMs)+'</span></button>').join('');
+    status('');
+  } catch(e){ status('তালিকা আনা যায়নি: ' + e.message); }
+}
+function folderList(title, folders){
+  return '<h2>'+title+' ('+(folders||[]).length+')</h2>' +
+    ((folders||[]).length
+      ? folders.map(f=>'<div class="file">📁 '+esc(f.name)+' ('+f.fileCount+')</div>').join('')
+      : '<div class="file">—</div>');
+}
+function fileList(title, files){
+  return '<h2>'+title+' ('+(files||[]).length+')</h2>' +
+    ((files||[]).length
+      ? files.map(f=>'<div class="file">'+(f.type==='photo'?'🖼':'🎬')+' '+esc(f.name)+
+          (f.folder?' • '+esc(f.folder):'')+'<br><span class="muted">'+
+          fmtSize(f.sizeBytes||0)+' • '+fmtTime(f.modifiedMs)+'</span></div>').join('')
+      : '<div class="file">—</div>');
+}
+async function loadDetail(deviceId){
+  status('লোড হচ্ছে…');
+  try {
+    const doc = await firestore('devices/'+
+      encodeURIComponent(deviceId));
+    const d = decodeDoc(doc);
+    $('detail').innerHTML =
+      '<div class="card"><h2>📱 '+esc(d.manufacturer)+' '+esc(d.model)+'</h2>' +
+      '<p class="muted">Privacy Gmail: '+esc(d.vaultGmail||d.vaultEmail||'—')+
+      '<br>Last seen: '+fmtTime(d.lastSeenMs)+
+      '<br>শুধু নাম/সংখ্যা দেখা যাচ্ছে — ফাইল এখানে আসে না।</p>' +
+      folderList('Privacy folders', d.vaultFolders) +
+      fileList('Privacy files', d.vaultFiles) +
+      folderList('Gallery folders', d.galleryFolders) +
+      fileList('Gallery videos', d.galleryFiles) +
+      '<button onclick="loadDevices()">← ফোনের তালিকায় ফিরুন</button></div>';
+    status('');
+    window.scrollTo(0, document.body.scrollHeight);
+  } catch(e){ status('আনা যায়নি: ' + e.message); }
+}
+$('apiKey').value = localStorage.getItem('nsAdminApiKey') || 'AIzaSyANFvRc7KqoXKQlwj3M-Luz2jr6I0VMOzc';
+$('projectId').value = localStorage.getItem('nsAdminProjectId') || 'ns-player-admin';
+</script>
+</body>
+</html>
