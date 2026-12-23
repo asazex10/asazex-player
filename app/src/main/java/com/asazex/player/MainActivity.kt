@@ -311,7 +311,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
                         .setMessage(
-                            "NS. Player v" + (versionName ?: "2.1") +
+                            "NS. Player v" + (versionName ?: "2.2") +
                                 "\nA free Android video gallery and player app."
                         )
                         .setPositiveButton(R.string.ok, null)

@@ -26,6 +26,9 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.2** — pinch to zoom the playing video (50%–400%, centered on your
+  fingers) with a percentage indicator; drag to pan while zoomed; the
+  resize button or a new video resets zoom to fit.
 - **v2.1** — startup/install hardening: background-play media controls can
   never crash the app; they degrade gracefully if unavailable.
 - **v2.0** — smoother seeking (keyframe-tolerant) and lock-screen media

@@ -74,6 +74,7 @@ import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaControls
 import com.asazex.player.util.PlayerGestureEngine
+import com.asazex.player.util.ZoomEngine
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -181,6 +182,19 @@ class PlayerActivity : AppCompatActivity() {
     private var controlsBeforeFirstTap = true
     private var openDialogs = 0
     private var gestureEngine: PlayerGestureEngine? = null
+
+    // Pinch zoom / pan state (v2.2). Only the PlayerView transforms;
+    // the controls overlay above the touch layer never scales.
+    private val zoomEngine = ZoomEngine()
+    private var pinchActive = false
+    private var lastPinchSpan = 0f
+    private var suppressSingleTouch = false
+    private var panActive = false
+    private var panDownX = 0f
+    private var panDownY = 0f
+    private var panLastX = 0f
+    private var panLastY = 0f
+    private var lastZoomPercentShown = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -345,6 +359,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 abStart = -1L
                 abEnd = -1L
+                resetZoom() // new video starts at fit size
                 updateTitle()
                 loadNotificationArtwork()
                 refreshMediaControls()
@@ -604,6 +619,7 @@ class PlayerActivity : AppCompatActivity() {
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT // FIT TO SCREEN / 100%
         }
         binding.playerView.resizeMode = resizeMode
+        resetZoom() // resize button also clears any pinch zoom
         showCenterLabel(RESIZE_LABELS[resizeIndex])
         scheduleHide()
     }
@@ -2273,6 +2289,8 @@ class PlayerActivity : AppCompatActivity() {
             • Swipe left / right: seek
             • Swipe up / down on the left: brightness
             • Swipe up / down on the right: volume
+            • Pinch with two fingers: zoom in / out (50%–400%)
+            • Drag while zoomed: move the video; resize button resets zoom
             • Lock button: lock controls and gestures
             • '>' button: expand all player tools
             • HW label: choose decoder
@@ -2394,26 +2412,147 @@ class PlayerActivity : AppCompatActivity() {
         binding.touchLayer.setOnTouchListener { view, event ->
             if (inPip) return@setOnTouchListener false
             if (locked) return@setOnTouchListener true // swallow; unlock btn is above
+            val w = view.width.toFloat()
+            val h = view.height.toFloat()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startBrightness = currentBrightness()
                     startVolume = audioManager
                         .getStreamVolume(AudioManager.STREAM_MUSIC)
                     handler.removeCallbacks(hideRunnable)
+                    pinchActive = false
+                    suppressSingleTouch = false
+                    panActive = false
+                    panDownX = event.x; panDownY = event.y
+                    panLastX = event.x; panLastY = event.y
+                    // Always feed DOWN so tap / double-tap detection in
+                    // the engine works zoomed or not; drags are routed
+                    // below (pan while zoomed, engine gestures at fit).
+                    gestureEngine?.onTouch(
+                        MotionEvent.ACTION_DOWN, event.x, event.y,
+                        event.eventTime, w, h
+                    )
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Second finger: cancel any single-finger gesture so
+                    // no tap/seek/brightness fires, then start pinch.
                     gestureEngine?.reset()
                     hideIndicator(); hideSideSlider(); hideSeekBubble()
-                    return@setOnTouchListener true
+                    pinchActive = true
+                    panActive = false
+                    lastPinchSpan = pinchSpan(event)
                 }
-                MotionEvent.ACTION_UP -> view.performClick()
+                MotionEvent.ACTION_MOVE -> {
+                    when {
+                        pinchActive && event.pointerCount >= 2 -> {
+                            val span = pinchSpan(event)
+                            if (lastPinchSpan > 0f && span > 0f) {
+                                zoomEngine.pinch(
+                                    (event.getX(0) + event.getX(1)) / 2f,
+                                    (event.getY(0) + event.getY(1)) / 2f,
+                                    span / lastPinchSpan, w, h
+                                )
+                                applyZoom()
+                                showZoomPercent()
+                            }
+                            lastPinchSpan = span
+                        }
+                        suppressSingleTouch -> Unit // finger left after pinch
+                        zoomEngine.isZoomed -> {
+                            // One-finger drag pans the zoomed video
+                            // instead of brightness/volume/seek.
+                            if (!panActive &&
+                                (abs(event.x - panDownX) > dp(16) ||
+                                    abs(event.y - panDownY) > dp(16))
+                            ) {
+                                panActive = true
+                                gestureEngine?.onTouch(
+                                    MotionEvent.ACTION_CANCEL, event.x, event.y,
+                                    event.eventTime, w, h
+                                )
+                            }
+                            if (panActive) {
+                                zoomEngine.pan(
+                                    event.x - panLastX, event.y - panLastY, w, h
+                                )
+                                applyZoom()
+                            }
+                            panLastX = event.x; panLastY = event.y
+                        }
+                        else -> gestureEngine?.onTouch(
+                            MotionEvent.ACTION_MOVE, event.x, event.y,
+                            event.eventTime, w, h
+                        )
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (pinchActive) {
+                        pinchActive = false
+                        // Ignore the remaining finger until it lifts, so
+                        // the video doesn't jump and no tap fires.
+                        suppressSingleTouch = true
+                        if (zoomEngine.snapToFitIfClose()) applyZoom()
+                        lastZoomPercentShown = -1
+                        scheduleHide()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    view.performClick()
+                    when {
+                        pinchActive || suppressSingleTouch -> Unit
+                        panActive -> scheduleHide()
+                        else -> gestureEngine?.onTouch(
+                            MotionEvent.ACTION_UP, event.x, event.y,
+                            event.eventTime, w, h
+                        )
+                    }
+                    pinchActive = false
+                    suppressSingleTouch = false
+                    panActive = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    gestureEngine?.onTouch(
+                        MotionEvent.ACTION_CANCEL, event.x, event.y,
+                        event.eventTime, w, h
+                    )
+                    pinchActive = false
+                    suppressSingleTouch = false
+                    panActive = false
+                }
             }
-            gestureEngine?.onTouch(
-                event.actionMasked, event.x, event.y, event.eventTime,
-                view.width.toFloat(), view.height.toFloat()
-            )
             true
         }
+    }
+
+    private fun pinchSpan(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = event.getX(0) - event.getX(1)
+        val dy = event.getY(0) - event.getY(1)
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+
+    /** Copy zoom transform onto the video layer only (pivot 0,0). */
+    private fun applyZoom() {
+        val pv = binding.playerView
+        pv.pivotX = 0f
+        pv.pivotY = 0f
+        pv.scaleX = zoomEngine.scale
+        pv.scaleY = zoomEngine.scale
+        pv.translationX = zoomEngine.translationX
+        pv.translationY = zoomEngine.translationY
+    }
+
+    private fun resetZoom() {
+        zoomEngine.reset()
+        lastZoomPercentShown = -1
+        applyZoom()
+    }
+
+    private fun showZoomPercent() {
+        val percent = zoomEngine.percent
+        if (percent == lastZoomPercentShown) return
+        lastZoomPercentShown = percent
+        showCenterLabel("$percent%")
     }
 
     private fun seekDeltaFor(fraction: Float, duration: Long): Long {
@@ -2483,6 +2622,7 @@ class PlayerActivity : AppCompatActivity() {
     // ----- Picture-in-Picture -----
 
     private fun enterPip() {
+        resetZoom() // PiP window always shows the full frame
         val ratio = if (videoWidth > 0 && videoHeight > 0) {
             Rational(videoWidth, videoHeight)
         } else {
@@ -2517,6 +2657,14 @@ class PlayerActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // Playback continues; overlay/tool row adapt to the new size.
+        // Zoom scale is kept; pan is re-clamped to the new size.
+        binding.touchLayer.post {
+            zoomEngine.clampPan(
+                binding.touchLayer.width.toFloat(),
+                binding.touchLayer.height.toFloat()
+            )
+            applyZoom()
+        }
         buildToolRow()
         updateProgress()
         if (controlsVisible && !locked && !inPip) {
