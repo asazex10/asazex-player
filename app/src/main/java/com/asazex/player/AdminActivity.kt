@@ -257,6 +257,7 @@ class AdminActivity : AppCompatActivity() {
                 append("\nPrivacy: ").append(device.vaultFolderCount).append(" folders, ")
                 append(device.vaultFileCount).append(" files")
                 append(" • Gallery videos: ").append(device.galleryVideoCount)
+                append(" • Photos: ").append(device.galleryPhotoCount)
                 append("\nLast seen: ").append(formatTime(device.lastSeenMs))
             }
             root.addView(button(label) { loadDeviceDetail(device) })
@@ -319,6 +320,14 @@ class AdminActivity : AppCompatActivity() {
         root.addView(section("Gallery videos (${detail.galleryFiles.size})"))
         if (detail.galleryFiles.isEmpty()) root.addView(body("—"))
         for (file in detail.galleryFiles) root.addView(body(fileLine(file)))
+        root.addView(section("Photo folders (${detail.photoFolders.size})"))
+        if (detail.photoFolders.isEmpty()) root.addView(body("—"))
+        for (folder in detail.photoFolders) {
+            root.addView(body("📁 ${folder.name} (${folder.fileCount})"))
+        }
+        root.addView(section("Photos (${detail.photoFiles.size})"))
+        if (detail.photoFiles.isEmpty()) root.addView(body("—"))
+        for (file in detail.photoFiles) root.addView(body(fileLine(file)))
         root.addView(button(getString(R.string.admin_back_to_phones)) { loadDevices() })
     }
 

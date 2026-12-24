@@ -160,10 +160,33 @@ object AdminSyncManager {
             // No permission / query failure: sync vault metadata only.
         }
 
-        val appVersion = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.5"
+        // Photo metadata (v2.6, best effort: needs READ_MEDIA_IMAGES;
+        // names/counts only, never contents).
+        val photoFiles = mutableListOf<AdminSyncLogic.FileMeta>()
+        val photoFolderCounts = linkedMapOf<String, Int>()
+        try {
+            val photos = PhotoRepository.queryAllPhotos(context.contentResolver)
+            for (p in photos) {
+                photoFolderCounts[p.bucketName] =
+                    (photoFolderCounts[p.bucketName] ?: 0) + 1
+                photoFiles.add(
+                    AdminSyncLogic.FileMeta(
+                        name = p.title,
+                        folder = p.bucketName,
+                        sizeBytes = p.sizeBytes,
+                        modifiedMs = p.dateModifiedSec * 1000L,
+                        type = "photo"
+                    )
+                )
+            }
         } catch (e: Exception) {
-            "2.5"
+            // No photo permission: sync without photo metadata.
+        }
+
+        val appVersion = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.6"
+        } catch (e: Exception) {
+            "2.6"
         }
         return AdminSyncLogic.DeviceSnapshot(
             deviceId = store.deviceId,
@@ -181,7 +204,11 @@ object AdminSyncManager {
             galleryFolders = galleryFolderCounts.entries
                 .map { AdminSyncLogic.FolderMeta(it.key, it.value) }
                 .sortedBy { it.name.lowercase() },
-            galleryFiles = galleryFiles
+            galleryFiles = galleryFiles,
+            photoFolders = photoFolderCounts.entries
+                .map { AdminSyncLogic.FolderMeta(it.key, it.value) }
+                .sortedBy { it.name.lowercase() },
+            photoFiles = photoFiles
         )
     }
 }

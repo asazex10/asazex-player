@@ -35,19 +35,25 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.data.AdminSyncManager
+import com.asazex.player.data.PhotoRepository
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.PlaylistStore
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityMainBinding
 import com.asazex.player.model.AudioItem
+import com.asazex.player.model.PhotoFolder
+import com.asazex.player.model.PhotoItem
 import com.asazex.player.model.VideoFolder
 import com.asazex.player.model.VideoItem
 import com.asazex.player.ui.AudioAdapter
 import com.asazex.player.ui.FolderAdapter
+import com.asazex.player.ui.PhotoAdapter
+import com.asazex.player.ui.PhotoFolderAdapter
 import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaFileOps
+import com.asazex.player.util.PhotoLogic
 import com.asazex.player.util.VideoFileTools
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
@@ -55,7 +61,10 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class Screen { FOLDERS, FOLDER_VIDEOS, ALL_VIDEOS, RECENT, MUSIC }
+    private enum class Screen {
+        FOLDERS, FOLDER_VIDEOS, ALL_VIDEOS, RECENT, MUSIC,
+        PHOTOS, PHOTO_FOLDER, ALL_PHOTOS
+    }
     private enum class Sort { DATE, NAME, SIZE }
 
     private lateinit var binding: ActivityMainBinding
@@ -65,8 +74,14 @@ class MainActivity : AppCompatActivity() {
     private var allVideos: List<VideoItem> = emptyList()
     private var allAudio: List<AudioItem> = emptyList()
     private var audioLoaded: Boolean = false
+    private var allPhotos: List<PhotoItem> = emptyList()
+    private var photosLoaded: Boolean = false
+    private var photoPermissionGranted: Boolean = false
     private var screen = Screen.FOLDERS
     private var selectedFolder: VideoFolder? = null
+    private var selectedPhotoFolder: PhotoFolder? = null
+    private var cachedPhotoFolders: List<PhotoFolder> = emptyList()
+    private var photoFoldersDirty: Boolean = true
     private var query: String = ""
     private var sort: Sort = Sort.DATE
     private var gridMode: Boolean = false
@@ -95,6 +110,15 @@ class MainActivity : AppCompatActivity() {
         render()
     }
     private val audioAdapter = AudioAdapter { audio, index -> openAudioPlayer(audio, index) }
+    private val photoFolderAdapter = PhotoFolderAdapter { folder ->
+        selectedPhotoFolder = folder
+        screen = if (folder.isAllPhotos) Screen.ALL_PHOTOS else Screen.PHOTO_FOLDER
+        render()
+    }
+    private val photoAdapter = PhotoAdapter(
+        onClick = { photos, index -> openPhotoViewer(photos, index) },
+        onLongClick = { photo -> showPhotoMenu(photo) }
+    )
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -113,6 +137,18 @@ class MainActivity : AppCompatActivity() {
             render()
         }
 
+    private val photoPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            photoPermissionGranted = granted
+            if (granted) {
+                screen = Screen.PHOTOS
+                if (!photosLoaded) loadPhotos()
+            }
+            // Denied: stay on the Photos section, which shows the Bengali
+            // explanation + grant button; videos keep working.
+            render()
+        }
+
     // Pending rename awaiting the system write-permission grant (API 30+).
     private var pendingRename: Pair<VideoItem, String>? = null
     private val writeRequestLauncher =
@@ -127,12 +163,20 @@ class MainActivity : AppCompatActivity() {
         }
 
     // Trash/delete confirmation (API 30+); reload the list either way.
+    private var pendingTrashIsPhoto: Boolean = false
     private val trashLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
-                Toast.makeText(this, R.string.deleted_video, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    if (pendingTrashIsPhoto) R.string.photo_deleted
+                    else R.string.deleted_video,
+                    Toast.LENGTH_SHORT
+                ).show()
             }
+            pendingTrashIsPhoto = false
             if (permissionGranted) loadVideos()
+            if (photosLoaded && photoPermissionGranted) loadPhotos()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -154,7 +198,9 @@ class MainActivity : AppCompatActivity() {
 
         setupTopBar()
         setupChips()
-        binding.grantButton.setOnClickListener { requestVideoPermission() }
+        binding.grantButton.setOnClickListener {
+            if (isPhotoScreen()) requestPhotoPermission() else requestVideoPermission()
+        }
         binding.resumeFab.setOnClickListener { resumeMostRecent() }
         binding.resumeFab.setOnLongClickListener {
             showPlaylists()
@@ -165,6 +211,11 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 when {
                     binding.searchBar.visibility == View.VISIBLE -> closeSearch()
+                    screen == Screen.PHOTO_FOLDER || screen == Screen.ALL_PHOTOS -> {
+                        selectedPhotoFolder = null
+                        screen = Screen.PHOTOS
+                        render()
+                    }
                     screen != Screen.FOLDERS -> goHome()
                     else -> {
                         isEnabled = false
@@ -176,6 +227,7 @@ class MainActivity : AppCompatActivity() {
 
         // v2.4 Admin Sync: opt-in only, silent, never blocks startup.
         AdminSyncManager.syncAsync(this)
+        photoPermissionGranted = hasPhotoPermission()
         permissionGranted = hasVideoPermission()
         if (permissionGranted) loadVideos() else requestVideoPermission()
         render()
@@ -183,6 +235,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Photo viewer deleted/locked a photo: refresh the photo lists.
+        if (PhotoViewActivity.photosChanged) {
+            PhotoViewActivity.photosChanged = false
+            if (photosLoaded && photoPermissionGranted) loadPhotos()
+        }
         // Refresh resume progress bars / recent state after returning from
         // the player, without rebuilding the whole list/layout.
         if (permissionGranted && !loading && allVideos.isNotEmpty()) {
@@ -215,7 +272,15 @@ class MainActivity : AppCompatActivity() {
     // ----- Top bar & chips -----
 
     private fun setupTopBar() {
-        binding.backButton.setOnClickListener { goHome() }
+        binding.backButton.setOnClickListener {
+            if (screen == Screen.PHOTO_FOLDER || screen == Screen.ALL_PHOTOS) {
+                selectedPhotoFolder = null
+                screen = Screen.PHOTOS
+                render()
+            } else {
+                goHome()
+            }
+        }
         binding.searchButton.setOnClickListener {
             if (binding.searchBar.visibility == View.VISIBLE) {
                 closeSearch()
@@ -249,6 +314,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupChips() {
         binding.chipMusic.setOnClickListener { openMusic() }
+        binding.chipPhotos.setOnClickListener { openPhotos() }
         binding.chipPrivacy.setOnClickListener {
             startActivity(Intent(this, VaultActivity::class.java))
         }
@@ -269,9 +335,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun goHome() {
         selectedFolder = null
+        selectedPhotoFolder = null
         screen = Screen.FOLDERS
         render()
     }
+
+    private fun isPhotoScreen(): Boolean =
+        screen == Screen.PHOTOS || screen == Screen.PHOTO_FOLDER ||
+            screen == Screen.ALL_PHOTOS
 
     private fun showSettingsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
@@ -285,6 +356,7 @@ class MainActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.sort_date, R.id.sort_name, R.id.sort_size -> {
                     foldersDirty = true
+                    photoFoldersDirty = true
                     sort = when (item.itemId) {
                         R.id.sort_name -> Sort.NAME
                         R.id.sort_size -> Sort.SIZE
@@ -295,6 +367,11 @@ class MainActivity : AppCompatActivity() {
                     // Refresh the open folder so its list uses the new sort
                     selectedFolder?.let { current ->
                         selectedFolder = folders().firstOrNull {
+                            it.bucketId == current.bucketId
+                        } ?: current
+                    }
+                    selectedPhotoFolder?.let { current ->
+                        selectedPhotoFolder = photoFolders().firstOrNull {
                             it.bucketId == current.bucketId
                         } ?: current
                     }
@@ -318,7 +395,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
                         .setMessage(
-                            "NS. Player v" + (versionName ?: "2.5") +
+                            "NS. Player v" + (versionName ?: "2.6") +
                                 "\nA free Android video gallery and player app."
                         )
                         .setPositiveButton(R.string.ok, null)
@@ -801,6 +878,112 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ----- Photos (v2.6) -----
+
+    private fun showPhotoMenu(photo: PhotoItem) {
+        val labels = arrayOf(
+            getString(R.string.menu_share),
+            getString(R.string.menu_lock_private),
+            getString(R.string.menu_properties),
+            getString(R.string.menu_delete)
+        )
+        AlertDialog.Builder(this)
+            .setTitle(photo.title)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> sharePhotoFile(photo)
+                    1 -> lockPhotoInPrivateFolder(photo)
+                    2 -> showPhotoProperties(photo)
+                    3 -> confirmDeletePhoto(photo)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun sharePhotoFile(photo: PhotoItem) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = if (photo.mimeType.isNotEmpty()) photo.mimeType else "image/*"
+            putExtra(Intent.EXTRA_STREAM, photo.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
+    }
+
+    private fun lockPhotoInPrivateFolder(photo: PhotoItem) {
+        if (!VaultAccountStore(this).hasAccount) {
+            Toast.makeText(this, R.string.photo_lock_no_account, Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, VaultActivity::class.java))
+            return
+        }
+        val progress = showProgressDialog(getString(R.string.menu_lock_private))
+        executor.execute {
+            var ok = false
+            try {
+                val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+                val safe = photo.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
+                contentResolver.openInputStream(photo.uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                ok = dest.length() > 0
+                if (!ok) dest.delete()
+            } catch (e: Exception) {
+                ok = false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                if (ok) {
+                    Toast.makeText(this, R.string.photo_lock_done, Toast.LENGTH_SHORT).show()
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.vault_remove_originals_title)
+                        .setMessage(R.string.vault_remove_originals_msg)
+                        .setPositiveButton(R.string.vault_remove) { _, _ ->
+                            pendingTrashIsPhoto = true
+                            trashVideos(listOf(photo.uri))
+                        }
+                        .setNegativeButton(R.string.vault_keep, null)
+                        .show()
+                } else {
+                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun showPhotoProperties(photo: PhotoItem) {
+        val text = buildString {
+            append(photo.title)
+            append("\nFolder: ").append(photo.bucketName)
+            append("\nSize: ").append(FormatUtils.fileSize(photo.sizeBytes))
+            if (photo.width > 0 && photo.height > 0) {
+                append("\nResolution: ").append(photo.width)
+                    .append("\u00d7").append(photo.height)
+            }
+            val date = FormatUtils.date(photo.dateModifiedSec)
+            if (date.isNotEmpty()) append("\nDate: ").append(date)
+            if (photo.mimeType.isNotEmpty()) append("\nType: ").append(photo.mimeType)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.properties_title)
+            .setMessage(text)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun confirmDeletePhoto(photo: PhotoItem) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_photo_title)
+            .setMessage(getString(R.string.delete_photo_msg, photo.title))
+            .setPositiveButton(R.string.menu_delete) { _, _ ->
+                pendingTrashIsPhoto = true
+                trashVideos(listOf(photo.uri))
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun trashVideos(uris: List<Uri>) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -822,10 +1005,15 @@ class MainActivity : AppCompatActivity() {
                         if (isDestroyed) return@runOnUiThread
                         if (deleted > 0) {
                             Toast.makeText(
-                                this, R.string.deleted_video, Toast.LENGTH_SHORT
+                                this,
+                                if (pendingTrashIsPhoto) R.string.photo_deleted
+                                else R.string.deleted_video,
+                                Toast.LENGTH_SHORT
                             ).show()
                         }
+                        pendingTrashIsPhoto = false
                         if (permissionGranted) loadVideos()
+                        if (photosLoaded && photoPermissionGranted) loadPhotos()
                     }
                 }
             }
@@ -894,6 +1082,35 @@ class MainActivity : AppCompatActivity() {
         permissionLauncher.launch(requiredPermission())
     }
 
+    private fun requiredPhotoPermission(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    private fun hasPhotoPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, requiredPhotoPermission()) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun requestPhotoPermission() {
+        photoPermissionLauncher.launch(requiredPhotoPermission())
+    }
+
+    /** Photos section (v2.6): separate section showing only photos. */
+    private fun openPhotos() {
+        screen = Screen.PHOTOS
+        selectedPhotoFolder = null
+        photoPermissionGranted = hasPhotoPermission()
+        if (photoPermissionGranted) {
+            if (!photosLoaded) loadPhotos()
+            render()
+        } else {
+            render()
+            requestPhotoPermission()
+        }
+    }
+
     private fun openMusic() {
         val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
@@ -953,6 +1170,73 @@ class MainActivity : AppCompatActivity() {
                 render()
             }
         }
+    }
+
+    private fun loadPhotos() {
+        loading = true
+        binding.progress.visibility = View.VISIBLE
+        binding.emptyContainer.visibility = View.GONE
+        executor.execute {
+            val photos = try {
+                PhotoRepository.queryAllPhotos(contentResolver)
+            } catch (e: SecurityException) {
+                emptyList()
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                allPhotos = photos
+                photosLoaded = true
+                photoFoldersDirty = true
+                // Keep an open photo folder pointing at fresh data.
+                selectedPhotoFolder?.let { current ->
+                    selectedPhotoFolder = photoFolders().firstOrNull {
+                        it.bucketId == current.bucketId
+                    }
+                    if (selectedPhotoFolder == null && isPhotoScreen() &&
+                        screen != Screen.PHOTOS
+                    ) {
+                        screen = Screen.PHOTOS
+                    }
+                }
+                loading = false
+                binding.progress.visibility = View.GONE
+                render()
+            }
+        }
+    }
+
+    private fun photoSort(): PhotoLogic.Sort = when (sort) {
+        Sort.DATE -> PhotoLogic.Sort.DATE
+        Sort.NAME -> PhotoLogic.Sort.NAME
+        Sort.SIZE -> PhotoLogic.Sort.SIZE
+    }
+
+    /** Photo folders with the synthetic All Photos folder first. */
+    private fun photoFolders(): List<PhotoFolder> {
+        if (photoFoldersDirty) {
+            val byId = allPhotos.associateBy { it.id }
+            val grouped = PhotoLogic.groupFolders(
+                allPhotos.map { it.meta }, photoSort()
+            ).map { folder ->
+                PhotoFolder(
+                    bucketId = folder.bucketId,
+                    name = folder.name,
+                    photos = folder.photos.mapNotNull { byId[it.id] }
+                )
+            }
+            val all = PhotoLogic.allPhotosFolder(
+                allPhotos.map { it.meta }, photoSort(), getString(R.string.all_photos)
+            )?.let { folder ->
+                PhotoFolder(
+                    bucketId = folder.bucketId,
+                    name = folder.name,
+                    photos = folder.photos.mapNotNull { byId[it.id] }
+                )
+            }
+            cachedPhotoFolders = listOfNotNull(all) + grouped
+            photoFoldersDirty = false
+        }
+        return cachedPhotoFolders
     }
 
     private fun folders(): List<VideoFolder> {
@@ -1019,9 +1303,20 @@ class MainActivity : AppCompatActivity() {
             Screen.ALL_VIDEOS -> getString(R.string.title_videos)
             Screen.RECENT -> getString(R.string.tab_recent)
             Screen.MUSIC -> getString(R.string.title_music)
+            Screen.PHOTOS -> getString(R.string.title_photos)
+            Screen.PHOTO_FOLDER, Screen.ALL_PHOTOS ->
+                selectedPhotoFolder?.name ?: getString(R.string.title_photos)
         }
+        binding.resumeFab.visibility = if (isPhotoScreen()) View.GONE else View.VISIBLE
+        binding.searchInput.hint = getString(
+            if (isPhotoScreen()) R.string.photo_search_hint else R.string.search_hint
+        )
 
-        if (!permissionGranted) {
+        if (isPhotoScreen() && !photoPermissionGranted) {
+            showEmpty(getString(R.string.photo_permission_needed), showGrant = true)
+            return
+        }
+        if (!isPhotoScreen() && screen != Screen.MUSIC && !permissionGranted) {
             showEmpty(getString(R.string.permission_needed), showGrant = true)
             return
         }
@@ -1062,6 +1357,46 @@ class MainActivity : AppCompatActivity() {
                     showEmpty(
                         getString(
                             if (query.isBlank()) R.string.no_audio else R.string.no_results
+                        ),
+                        showGrant = false
+                    )
+                } else {
+                    hideEmpty()
+                }
+            }
+            Screen.PHOTOS -> {
+                // Photo folders only (All Photos first); search filters
+                // folder names, and matching photo names open via All Photos.
+                val list = photoFolders().filter { folder ->
+                    query.isBlank() ||
+                        folder.name.contains(query, ignoreCase = true) ||
+                        folder.photos.any { it.title.contains(query, ignoreCase = true) }
+                }
+                setRecycler("photo-folders", false, photoFolderAdapter)
+                photoFolderAdapter.submitList(list)
+                if (list.isEmpty()) {
+                    showEmpty(
+                        getString(
+                            if (query.isBlank()) R.string.no_photos
+                            else R.string.no_results
+                        ),
+                        showGrant = false
+                    )
+                } else {
+                    hideEmpty()
+                }
+            }
+            Screen.PHOTO_FOLDER, Screen.ALL_PHOTOS -> {
+                val base = selectedPhotoFolder?.photos ?: emptyList()
+                val list = if (query.isBlank()) base
+                else base.filter { it.title.contains(query, ignoreCase = true) }
+                setRecycler("photos-grid", true, photoAdapter)
+                photoAdapter.submitList(list)
+                if (list.isEmpty()) {
+                    showEmpty(
+                        getString(
+                            if (query.isBlank()) R.string.no_photos
+                            else R.string.no_results
                         ),
                         showGrant = false
                     )
@@ -1139,6 +1474,20 @@ class MainActivity : AppCompatActivity() {
             putExtra(PlayerActivity.EXTRA_TITLES, audio.map { it.title }.toTypedArray())
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_AUDIO)
+        }
+        startActivity(intent)
+    }
+
+    private fun openPhotoViewer(photos: List<PhotoItem>, index: Int) {
+        if (photos.isEmpty() || index !in photos.indices) return
+        val intent = Intent(this, PhotoViewActivity::class.java).apply {
+            putExtra(
+                PhotoViewActivity.EXTRA_BUCKET_ID,
+                selectedPhotoFolder?.bucketId ?: PhotoLogic.ALL_PHOTOS_BUCKET_ID
+            )
+            putExtra(PhotoViewActivity.EXTRA_SORT, sort.ordinal)
+            putExtra(PhotoViewActivity.EXTRA_QUERY, query)
+            putExtra(PhotoViewActivity.EXTRA_START_ID, photos[index].id)
         }
         startActivity(intent)
     }

@@ -226,4 +226,23 @@ See all your phones from one place. Each phone keeps its own Privacy Gmail; acce
     <string name="admin_login_note">শুধু আপনার মূল ফোনে অ্যাডমিন Gmail দিয়ে লগইন করুন। অন্য ফোনগুলোতে অ্যাডমিন Gmail লাগবে না।</string>
     <string name="admin_uid_note">Admin UID (সেটআপের সময় Firestore rules-এ বসাতে হবে):</string>
     <string name="admin_sign_out">Admin sign out / অ্যাডমিন লগআউট</string>
+    <!-- v2.6 Photos section -->
+    <string name="chip_photos">Photos</string>
+    <string name="title_photos">Photos / ফটো</string>
+    <string name="all_photos">All Photos / সব ফটো</string>
+    <string name="photo_count">%1$d photos</string>
+    <string name="photo_count_one">1 photo</string>
+    <string name="no_photos">এই ফোনে কোনো ফটো পাওয়া যায়নি।\nNo photos found on this device.</string>
+    <string name="photo_permission_needed">ফটো দেখতে হলে অনুমতি লাগবে। নিচের বোতাম চেপে ফটো দেখার অনুমতি দিন। ভিডিও আগের মতোই চলবে।\nNS. Player needs permission to read photos to show them here. Videos keep working without it.</string>
+    <string name="photo_search_hint">Search photos / ফটো খুঁজুন</string>
+    <string name="photo_deleted">Photo deleted. / ফটো মুছে গেছে।</string>
+    <string name="delete_photo_title">Delete photo?</string>
+    <string name="delete_photo_msg">“%1$s” মুছে যাবে।\nThis photo will be deleted.</string>
+    <string name="photo_lock_no_account">আগে Privacy অ্যাকাউন্ট খুলুন, তারপর ফটো লুকাতে পারবেন।\nCreate your Privacy account first, then lock photos inside it.</string>
+    <string name="photo_lock_done">Photo locked in Private Folder. / ফটো Privacy-তে লুকানো হয়েছে।</string>
+    <string name="photo_wallpaper">Set as wallpaper / ওয়ালপেপার করুন</string>
+    <string name="photo_wallpaper_done">Wallpaper set. / ওয়ালপেপার হয়ে গেছে।</string>
+    <string name="photo_wallpaper_failed">Could not set wallpaper. / ওয়ালপেপার করা যায়নি।</string>
+    <string name="photo_cannot_show">এই ফটোটা এই ফোনে দেখানো যাচ্ছে না। ফরম্যাটটা ফোনে সাপোর্ট নাও করতে পারে।\nThis photo cannot be shown on this phone. Its format may not be supported.</string>
+    <string name="photo_counter">%1$d / %2$d</string>
 </resources>

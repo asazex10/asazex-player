@@ -122,7 +122,7 @@ async function loadDevices(){
         ' • NS. Player v'+esc(d.appVersion)+'<br>' +
         'Privacy Gmail: '+esc(d.vaultGmail||d.vaultEmail||'—')+'<br>' +
         'Privacy: '+(d.vaultFolderCount||0)+' folders, '+(d.vaultFileCount||0)+
-        ' files • Gallery videos: '+(d.galleryVideoCount||0)+'<br>' +
+        ' files • Gallery videos: '+(d.galleryVideoCount||0)+' • Photos: '+(d.galleryPhotoCount||0)+'<br>' +
         'Last seen: '+fmtTime(d.lastSeenMs)+'</span></button>').join('');
     status('');
   } catch(e){ status('তালিকা আনা যায়নি: ' + e.message); }
@@ -156,6 +156,8 @@ async function loadDetail(deviceId){
       fileList('Privacy files', d.vaultFiles) +
       folderList('Gallery folders', d.galleryFolders) +
       fileList('Gallery videos', d.galleryFiles) +
+      folderList('Photo folders', d.photoFolders) +
+      fileList('Photos', d.photoFiles) +
       '<button onclick="loadDevices()">← ফোনের তালিকায় ফিরুন</button></div>';
     status('');
     window.scrollTo(0, document.body.scrollHeight);

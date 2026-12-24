@@ -133,6 +133,22 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
             <TextView
+                android:id="@+id/chipPhotos"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_chip"
+                android:drawableStart="@drawable/ic_photo"
+                android:drawablePadding="6dp"
+                android:drawableTint="@color/text_primary"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="14dp"
+                android:text="@string/chip_photos"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+            <TextView
                 android:id="@+id/chipPrivacy"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"

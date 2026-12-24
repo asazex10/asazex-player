@@ -37,7 +37,10 @@ object AdminSyncLogic {
         val vaultFolders: List<FolderMeta>,
         val vaultFiles: List<FileMeta>,
         val galleryFolders: List<FolderMeta>,
-        val galleryFiles: List<FileMeta>
+        val galleryFiles: List<FileMeta>,
+        // v2.6: photo folder/file metadata (names/counts only).
+        val photoFolders: List<FolderMeta> = emptyList(),
+        val photoFiles: List<FileMeta> = emptyList()
     )
 
     data class DeviceSummary(
@@ -51,7 +54,8 @@ object AdminSyncLogic {
         val lastSeenMs: Long,
         val vaultFileCount: Int,
         val vaultFolderCount: Int,
-        val galleryVideoCount: Int
+        val galleryVideoCount: Int,
+        val galleryPhotoCount: Int = 0
     )
 
     data class DeviceDetail(
@@ -59,7 +63,9 @@ object AdminSyncLogic {
         val vaultFolders: List<FolderMeta>,
         val vaultFiles: List<FileMeta>,
         val galleryFolders: List<FolderMeta>,
-        val galleryFiles: List<FileMeta>
+        val galleryFiles: List<FileMeta>,
+        val photoFolders: List<FolderMeta> = emptyList(),
+        val photoFiles: List<FileMeta> = emptyList()
     )
 
     data class AuthResult(
@@ -140,6 +146,7 @@ object AdminSyncLogic {
     fun buildPayload(s: DeviceSnapshot): Map<String, Any?> {
         val vaultFiles = s.vaultFiles.take(MAX_SYNC_FILES)
         val galleryFiles = s.galleryFiles.take(MAX_SYNC_FILES)
+        val photoFiles = s.photoFiles.take(MAX_SYNC_FILES)
         val payload = linkedMapOf<String, Any?>(
             "schemaVersion" to SCHEMA_VERSION.toLong(),
             "metadataOnly" to true,
@@ -153,10 +160,13 @@ object AdminSyncLogic {
             "vaultFileCount" to s.vaultFiles.size.toLong(),
             "vaultFolderCount" to s.vaultFolders.size.toLong(),
             "galleryVideoCount" to s.galleryFiles.size.toLong(),
+            "galleryPhotoCount" to s.photoFiles.size.toLong(),
             "vaultFolders" to s.vaultFolders.map { folderMap(it) },
             "vaultFiles" to vaultFiles.map { fileMap(it) },
             "galleryFolders" to s.galleryFolders.map { folderMap(it) },
-            "galleryFiles" to galleryFiles.map { fileMap(it) }
+            "galleryFiles" to galleryFiles.map { fileMap(it) },
+            "photoFolders" to s.photoFolders.map { folderMap(it) },
+            "photoFiles" to photoFiles.map { fileMap(it) }
         )
         check(!containsSecretKey(payload)) { "sync payload must never contain secrets" }
         return payload
@@ -276,7 +286,9 @@ object AdminSyncLogic {
             vaultFolders = folderList(fields["vaultFolders"]),
             vaultFiles = fileList(fields["vaultFiles"]),
             galleryFolders = folderList(fields["galleryFolders"]),
-            galleryFiles = fileList(fields["galleryFiles"])
+            galleryFiles = fileList(fields["galleryFiles"]),
+            photoFolders = folderList(fields["photoFolders"]),
+            photoFiles = fileList(fields["photoFiles"])
         )
     }
 
@@ -295,7 +307,8 @@ object AdminSyncLogic {
             lastSeenMs = (f["lastSeenMs"] as? Number)?.toLong() ?: 0L,
             vaultFileCount = (f["vaultFileCount"] as? Number)?.toInt() ?: 0,
             vaultFolderCount = (f["vaultFolderCount"] as? Number)?.toInt() ?: 0,
-            galleryVideoCount = (f["galleryVideoCount"] as? Number)?.toInt() ?: 0
+            galleryVideoCount = (f["galleryVideoCount"] as? Number)?.toInt() ?: 0,
+            galleryPhotoCount = (f["galleryPhotoCount"] as? Number)?.toInt() ?: 0
         )
 
     private fun folderList(v: Any?): List<FolderMeta> =

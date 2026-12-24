@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import android.widget.ImageView
+import com.asazex.player.model.PhotoItem
 import com.asazex.player.model.VideoItem
 import java.util.concurrent.Executors
 
@@ -44,6 +45,15 @@ object ThumbnailLoader {
         load(resolver, uri, "a$id", id, imageView)
     }
 
+    /**
+     * Photo thumbnail (v2.6): exact-size decode capped at 384px, shared
+     * cache/dedupe with video thumbnails. Never a full-size decode, so a
+     * grid of thousands of photos scrolls smoothly.
+     */
+    fun loadPhoto(resolver: ContentResolver, photo: PhotoItem, imageView: ImageView) {
+        load(resolver, photo.uri, "p${photo.id}", photo.id, imageView, isImage = true)
+    }
+
     /** Forget a view that is being recycled so stale results are dropped. */
     fun cancel(imageView: ImageView) {
         imageView.tag = null
@@ -54,7 +64,8 @@ object ThumbnailLoader {
         uri: Uri,
         cacheKey: String,
         mediaId: Long,
-        imageView: ImageView
+        imageView: ImageView,
+        isImage: Boolean = false
     ) {
         imageView.tag = cacheKey
         val cached = cache.get(cacheKey)
@@ -78,15 +89,25 @@ object ThumbnailLoader {
         val density = imageView.resources.displayMetrics.density
         // List thumbnail is 112x64dp; cap decode size so a big grid cell
         // never triggers a huge bitmap decode (v1.9).
+        val defaultW = if (isImage) 128 else 112
+        val defaultH = if (isImage) 128 else 64
         val targetW = (if (imageView.width > 0) imageView.width
-            else (112 * density).toInt()).coerceAtMost(384)
+            else (defaultW * density).toInt()).coerceAtMost(384)
         val targetH = (if (imageView.height > 0) imageView.height
-            else (64 * density).toInt()).coerceAtMost(384)
+            else (defaultH * density).toInt()).coerceAtMost(384)
 
         executor.execute {
             val bitmap = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     resolver.loadThumbnail(uri, Size(targetW, targetH), null)
+                } else if (isImage) {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Images.Thumbnails.getThumbnail(
+                        resolver,
+                        mediaId,
+                        MediaStore.Images.Thumbnails.MINI_KIND,
+                        null
+                    )
                 } else {
                     @Suppress("DEPRECATION")
                     MediaStore.Video.Thumbnails.getThumbnail(

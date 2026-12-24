@@ -26,6 +26,15 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.6** — Photos section: a separate **Photos** chip opens a section
+  showing only photos — photo folders (cover, name, count) plus
+  **All Photos**, then a fast thumbnail grid. Full-screen viewer with
+  swipe left/right, pinch zoom + pan, double-tap zoom, share, lock in
+  Private Folder, set as wallpaper, properties and delete; GIFs animate
+  on Android 9+. Photo permission (READ_MEDIA_IMAGES) is asked only when
+  Photos is opened; denying it leaves videos working. Admin sync now
+  also includes photo folder/file names and counts (metadata only).
+
 - **v2.5** — Admin Sync ready to use: owner's Firebase project
   (`ns-player-admin`) baked into app + web panel, no per-phone setup
   typing. Install v2.5, create admin account on main phone, send Admin
