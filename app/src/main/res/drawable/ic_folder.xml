@@ -1,13 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v2.8 real icon, drawn for this app. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="96dp"
-    android:height="72dp"
-    android:viewportWidth="96"
-    android:viewportHeight="72">
-    <path
-        android:fillColor="#46536A"
-        android:pathData="M4,16 Q4,9 11,9 L34,9 L45,20 L85,20 Q92,20 92,27 L92,57 Q92,64 85,64 L11,64 Q4,64 4,57 Z" />
-    <path
-        android:fillColor="#2E394A"
-        android:pathData="M4,27 L92,27 L92,57 Q92,64 85,64 L11,64 Q4,64 4,57 Z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="68dp" android:height="52dp"
+    android:viewportWidth="96" android:viewportHeight="72">
+    <path android:fillColor="#00000033" android:pathData="M10,62h76a6,6 0,0 1,-6 6H16a6,6 0,0 1,-6 -6z"/>
+    <path android:pathData="M6,18a6,6 0,0 1,6 -6h20l7,8h45a6,6 0,0 1,6 6v34a6,6 0,0 1,-6 6H12a6,6 0,0 1,-6 -6z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="0" android:endX="96" android:endY="72" android:type="linear">
+                <item android:offset="0" android:color="#F59E0B"/>
+                <item android:offset="1" android:color="#B45309"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFF7ED" android:pathData="M16,24h64v26H16z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FDBA74" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M22,31h38M22,38h50M22,45h30"/>
+    <path android:pathData="M4,30h88l-5,32a6,6 0,0 1,-6 5H15a6,6 0,0 1,-6 -5z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="0" android:endX="96" android:endY="72" android:type="linear">
+                <item android:offset="0" android:color="#FCD34D"/>
+                <item android:offset="1" android:color="#F59E0B"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FDE68A" android:pathData="M4,30h88l-1.2,7H5.2z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#D97706" android:strokeWidth="2.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,60h72"/>
 </vector>

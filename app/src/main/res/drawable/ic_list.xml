@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v2.8 real icon, drawn for this app. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M3,5h18v2H3V5zM3,11h18v2H3v-2zM3,17h18v2H3v-2z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#2B7FFF" android:pathData="M7,10a3,3 0,1 0,0.01 0z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M15,8h28v4H15z"/>
+    <path android:fillColor="#2B7FFF" android:pathData="M7,24a3,3 0,1 0,0.01 0z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M15,22h28v4H15z"/>
+    <path android:fillColor="#2B7FFF" android:pathData="M7,38a3,3 0,1 0,0.01 0z"/>
+    <path android:fillColor="#CBD5E1" android:pathData="M15,36h20v4H15z"/>
 </vector>

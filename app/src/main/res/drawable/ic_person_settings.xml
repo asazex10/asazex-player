@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v2.8 real icon, drawn for this app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:pathData="M22,3a19,19 0,1 0,0.01 0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="0" android:endX="44" android:endY="44" android:type="linear">
+                <item android:offset="0" android:color="#38BDF8"/>
+                <item android:offset="1" android:color="#2563EB"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFFFFF" android:pathData="M22,20a6.5,6.5 0,1 0,0.01 0z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M9,38c1.5,-7 6.5,-10 13,-10s11.5,3 13,10a19,19 0,0 1,-26 0z"/>
+    <path android:fillColor="#0B1220" android:pathData="M36,29a10,10 0,1 0,0.01 0z"/>
+    <path android:fillColor="#F59E0B" android:pathData="M36,36.5a7.5,7.5 0,1 0,0.01 0z"/>
+    <path android:fillColor="#78350F" android:pathData="M36,33a3.5,3.5 0,1 0,0.01 0z"/>
+    <path android:fillColor="#F59E0B" android:pathData="M34.8,27h2.4v4h-2.4zM34.8,41h2.4v4h-2.4zM27,34.8h4v2.4h-4zM41,34.8h4v2.4h-4zM30,29.7l1.7,-1.7 2.8,2.8 -1.7,1.7zM37.5,37.2l1.7,-1.7 2.8,2.8 -1.7,1.7zM42,29.7l-2.8,2.8 -1.7,-1.7 2.8,-2.8zM34.5,37.2l-2.8,2.8 -1.7,-1.7 2.8,-2.8z"/>
+</vector>

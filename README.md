@@ -26,6 +26,20 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.8** — Real icons: coloured tile icons for Music / Photos /
+  Privacy / Share / Videos chips, a layered amber folder with paper
+  peeking out, a detailed camera badge on the Camera/DCIM folder,
+  avatar + gear profile icon, and polished search / view-toggle /
+  play / pause / previous / next / more icons. No feature changes.
+
+
+- **v2.7** — Home interface redesigned to the owner's reference:
+  very dark navy background, large bold "Folders" title with search /
+  view-toggle / profile-settings icons, scrollable pill chips
+  (Music, Photos, Privacy, Share, Videos), flat grey folder rows with
+  name + "N videos" count and camera glyph on the Camera folder, and a
+  big blue circular play button. Photos folders match the same style.
+
 - **v2.6** — Photos section: a separate **Photos** chip opens a section
   showing only photos — photo folders (cover, name, count) plus
   **All Photos**, then a fast thumbnail grid. Full-screen viewer with

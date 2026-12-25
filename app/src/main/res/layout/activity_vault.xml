@@ -24,8 +24,7 @@
                 android:layout_height="56dp"
                 android:layout_gravity="center_horizontal"
                 android:contentDescription="@null"
-                android:src="@drawable/ic_lock"
-                android:tint="@color/accent_blue" />
+                android:src="@drawable/ic_chip_privacy" />
 
             <TextView
                 android:id="@+id/authTitle"
@@ -180,9 +179,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_lock"
+                android:drawableStart="@drawable/ic_chip_privacy"
                 android:drawablePadding="6dp"
-                android:drawableTint="@color/text_primary"
                 android:gravity="center"
                 android:paddingStart="13dp"
                 android:paddingEnd="14dp"

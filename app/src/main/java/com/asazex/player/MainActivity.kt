@@ -395,7 +395,7 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.about)
                         .setMessage(
-                            "NS. Player v" + (versionName ?: "2.6") +
+                            "NS. Player v" + (versionName ?: "2.7") +
                                 "\nA free Android video gallery and player app."
                         )
                         .setPositiveButton(R.string.ok, null)
@@ -1292,7 +1292,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun render() {
         binding.toggleLayoutButton.setImageResource(
-            if (gridMode) R.drawable.ic_list else R.drawable.ic_grid
+            if (gridMode) R.drawable.ic_list else R.drawable.ic_view_toggle
         )
         val isHome = screen == Screen.FOLDERS
         binding.chipsScroll.visibility = if (isHome) View.VISIBLE else View.GONE

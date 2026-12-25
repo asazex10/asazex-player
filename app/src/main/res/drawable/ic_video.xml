@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v2.8 real icon, drawn for this app. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M15,10.5L21,6.5v11l-6,-4v-3zM3,5h10v14H3V5z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:pathData="M11,3h26a8,8 0,0 1,8 8v26a8,8 0,0 1,-8 8H11a8,8 0,0 1,-8 -8V11a8,8 0,0 1,8 -8z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="0" android:startY="0" android:endX="48" android:endY="48" android:type="linear">
+                <item android:offset="0" android:color="#A855F7"/>
+                <item android:offset="1" android:color="#6D28D9"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#33FFFFFF" android:pathData="M11,3h26a8,8 0,0 1,8 8v7C34,12 20,10 3,16v-5a8,8 0,0 1,8 -8z"/>
+    <path android:fillColor="#1E1B4B" android:pathData="M8,8h32v32H8z"/>
+    <path android:fillColor="#E9D5FF" android:pathData="M11,12h4v5h-4zM11,21h4v5h-4zM11,30h4v5h-4zM33,12h4v5h-4zM33,21h4v5h-4zM33,30h4v5h-4z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M20,16.5 L33,24 L20,31.5z"/>
 </vector>
