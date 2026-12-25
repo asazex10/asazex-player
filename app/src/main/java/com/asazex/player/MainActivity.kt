@@ -35,6 +35,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.data.AdminSyncManager
+import com.asazex.player.data.AppSettings
 import com.asazex.player.data.PhotoRepository
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.PlaylistStore
@@ -54,6 +55,7 @@ import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaFileOps
 import com.asazex.player.util.PhotoLogic
+import com.asazex.player.util.SettingsLogic
 import com.asazex.player.util.VideoFileTools
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
@@ -90,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private var cachedFolders: List<VideoFolder> = emptyList()
     private var foldersDirty: Boolean = true
     private var recyclerKey: String = ""
+    private var lastHiddenFolders: Set<String>? = null
     private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val searchRunnable = Runnable { render() }
 
@@ -104,11 +107,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
     )
-    private val folderAdapter = FolderAdapter { folder ->
-        selectedFolder = folder
-        screen = Screen.FOLDER_VIDEOS
-        render()
-    }
+    private val folderAdapter = FolderAdapter(
+        onClick = { folder ->
+            selectedFolder = folder
+            screen = Screen.FOLDER_VIDEOS
+            render()
+        },
+        onLongClick = { folder -> confirmHideFolder(folder) }
+    )
     private val audioAdapter = AudioAdapter { audio, index -> openAudioPlayer(audio, index) }
     private val photoFolderAdapter = PhotoFolderAdapter { folder ->
         selectedPhotoFolder = folder
@@ -195,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         gridMode = prefs.getBoolean(KEY_GRID, false)
         sort = Sort.values().getOrElse(prefs.getInt(KEY_SORT, 0)) { Sort.DATE }
         videoAdapter.gridMode = gridMode
+        applyAppSettings()
 
         setupTopBar()
         setupChips()
@@ -235,6 +242,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // v2.9: Settings may have changed theme/FAB/badge/grid/hidden.
+        applyAppSettings()
+        if (permissionGranted && !loading && allVideos.isNotEmpty()) render()
         // Photo viewer deleted/locked a photo: refresh the photo lists.
         if (PhotoViewActivity.photosChanged) {
             PhotoViewActivity.photosChanged = false
@@ -344,6 +354,46 @@ class MainActivity : AppCompatActivity() {
         screen == Screen.PHOTOS || screen == Screen.PHOTO_FOLDER ||
             screen == Screen.ALL_PHOTOS
 
+    /** v2.9 Settings applied to home: theme, badge period, grid default. */
+    private fun applyAppSettings() {
+        val settings = AppSettings(this)
+        when (settings.theme) {
+            SettingsLogic.THEME_BLACK ->
+                binding.root.setBackgroundColor(Color.BLACK)
+            SettingsLogic.THEME_BLUE ->
+                binding.root.setBackgroundColor(Color.parseColor("#0A1F44"))
+            else -> binding.root.setBackgroundResource(
+                R.drawable.bg_home_gradient
+            )
+        }
+        folderAdapter.newBadgeDays = settings.newBadgeDays
+        if (lastHiddenFolders != settings.hiddenFolders) {
+            lastHiddenFolders = settings.hiddenFolders
+            foldersDirty = true
+        }
+        gridMode = settings.gridMode
+        videoAdapter.gridMode = gridMode
+    }
+
+    private fun confirmHideFolder(folder: VideoFolder) {
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setMessage(
+                "এই ফোল্ডারটা হোম থেকে লুকাবে? Settings > List > " +
+                    "Hidden folders থেকে আবার দেখাতে পারবে।"
+            )
+            .setPositiveButton(R.string.hide_folder) { _, _ ->
+                AppSettings(this).hideFolder(folder.name)
+                foldersDirty = true
+                render()
+                Toast.makeText(
+                    this, "${folder.name} লুকানো হয়েছে", Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun showSettingsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menuInflater.inflate(R.menu.settings_menu, popup.menu)
@@ -352,6 +402,8 @@ class MainActivity : AppCompatActivity() {
             Sort.NAME -> popup.menu.findItem(R.id.sort_name)?.isChecked = true
             Sort.SIZE -> popup.menu.findItem(R.id.sort_size)?.isChecked = true
         }
+        popup.menu.findItem(R.id.menu_quit)?.isVisible =
+            AppSettings(this).quitButton
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.sort_date, R.id.sort_name, R.id.sort_size -> {
@@ -376,6 +428,14 @@ class MainActivity : AppCompatActivity() {
                         } ?: current
                     }
                     render()
+                    true
+                }
+                R.id.menu_settings -> {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    true
+                }
+                R.id.menu_quit -> {
+                    finishAffinity()
                     true
                 }
                 R.id.menu_admin_panel -> {
@@ -1241,11 +1301,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun folders(): List<VideoFolder> {
         if (foldersDirty) {
-            cachedFolders = allVideos.groupBy { it.bucketId }
-                .map { (bucketId, videos) ->
-                    VideoFolder(bucketId, videos.first().bucketName, sorted(videos))
-                }
-                .sortedBy { it.name.lowercase() }
+            cachedFolders = SettingsLogic.filterHiddenFolders(
+                allVideos.groupBy { it.bucketId }
+                    .map { (bucketId, videos) ->
+                        VideoFolder(
+                            bucketId, videos.first().bucketName, sorted(videos)
+                        )
+                    }
+                    .sortedBy { it.name.lowercase() },
+                AppSettings(this).hiddenFolders
+            ) { it.name }
             foldersDirty = false
         }
         return cachedFolders
@@ -1307,7 +1372,9 @@ class MainActivity : AppCompatActivity() {
             Screen.PHOTO_FOLDER, Screen.ALL_PHOTOS ->
                 selectedPhotoFolder?.name ?: getString(R.string.title_photos)
         }
-        binding.resumeFab.visibility = if (isPhotoScreen()) View.GONE else View.VISIBLE
+        binding.resumeFab.visibility =
+            if (isPhotoScreen() || !AppSettings(this).showFab) View.GONE
+            else View.VISIBLE
         binding.searchInput.hint = getString(
             if (isPhotoScreen()) R.string.photo_search_hint else R.string.search_hint
         )

@@ -20,9 +20,14 @@ data class VideoItem(
     /** True when the video was added to the device within the last 7 days.
      *  Computed once at construction (background query thread), not per
      *  list bind (v1.9 performance). */
-    val isNew: Boolean = run {
+    val isNew: Boolean get() = isNewWithinDays(7)
+
+    /** v2.9: 'New' badge period is a Settings choice (3/7/14/30 days). */
+    fun isNewWithinDays(days: Int): Boolean {
         val added = if (dateAddedSec > 0) dateAddedSec else dateModifiedSec
-        added > 0 && (System.currentTimeMillis() / 1000 - added) in 0..NEW_WINDOW_SEC
+        return com.asazex.player.util.SettingsLogic.isNew(
+            added, System.currentTimeMillis() / 1000, days
+        )
     }
 
     /** Precomputed row strings so binding a row does no formatting. */
@@ -47,7 +52,10 @@ data class VideoFolder(
     val videos: List<VideoItem>
 ) {
     val cover: VideoItem get() = videos.first()
-    val newCount: Int get() = videos.count { it.isNew }
+    val newCount: Int get() = newCountWithinDays(7)
+
+    fun newCountWithinDays(days: Int): Int =
+        videos.count { it.isNewWithinDays(days) }
 }
 
 data class AudioItem(

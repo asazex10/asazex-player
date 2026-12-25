@@ -26,6 +26,21 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v2.9** — Settings screen (gear/profile menu → Settings), structured
+  like MX Player's with NS. Player's own design; nothing existing changed
+  and every default is the old behaviour. Sections: List (floating Play
+  button on/off, 'New' badge period 3/7/14/30 days, default List/Grid,
+  hide a folder by long-press and unhide it here), Player (Resume
+  ask/always/never, Background Play, Picture-in-Picture on/off, default
+  orientation and aspect ratio, brightness/volume/seek/double-tap
+  gestures on/off, fast-seek 5/10/15/30s, Kids Lock with long-press
+  unlock), Decoder (default HW/HW+/SW), Audio (Volume Boost up to 200%
+  via LoudnessEnhancer, preferred audio language, fade on seeking),
+  Subtitle (on/off by default, text size/colour/background, preferred
+  language), General (theme dark navy/black/blue, Quit button in the
+  home menu, Export/Import settings as a JSON file, Admin Panel and
+  About links)
+
 - **v2.8** — Real icons: coloured tile icons for Music / Photos /
   Privacy / Share / Videos chips, a layered amber folder with paper
   peeking out, a detailed camera badge on the Camera/DCIM folder,

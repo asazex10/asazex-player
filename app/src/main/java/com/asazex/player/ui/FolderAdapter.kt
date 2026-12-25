@@ -11,8 +11,12 @@ import com.asazex.player.R
 import com.asazex.player.model.VideoFolder
 
 class FolderAdapter(
-    private val onClick: (folder: VideoFolder) -> Unit
+    private val onClick: (folder: VideoFolder) -> Unit,
+    private val onLongClick: (folder: VideoFolder) -> Unit = {}
 ) : RecyclerView.Adapter<FolderAdapter.FolderViewHolder>() {
+
+    /** v2.9 Settings: 'New' badge period in days. */
+    var newBadgeDays: Int = 7
 
     private var folders: List<VideoFolder> = emptyList()
 
@@ -33,7 +37,8 @@ class FolderAdapter(
             override fun areContentsTheSame(o: Int, n: Int) =
                 old[o].name == list[n].name &&
                     old[o].videos.size == list[n].videos.size &&
-                    old[o].newCount == list[n].newCount
+                    old[o].newCountWithinDays(newBadgeDays) ==
+                        list[n].newCountWithinDays(newBadgeDays)
         })
         folders = list
         diff.dispatchUpdatesTo(this)
@@ -53,7 +58,7 @@ class FolderAdapter(
         } else {
             holder.itemView.context.getString(R.string.video_count, folder.videos.size)
         }
-        val newCount = folder.newCount
+        val newCount = folder.newCountWithinDays(newBadgeDays)
         if (newCount > 0) {
             holder.newBadge.text = newCount.toString()
             holder.newBadge.visibility = View.VISIBLE
@@ -64,6 +69,10 @@ class FolderAdapter(
             folder.name.equals("DCIM", ignoreCase = true)
         holder.cameraGlyph.visibility = if (isCamera) View.VISIBLE else View.GONE
         holder.itemView.setOnClickListener { onClick(folder) }
+        holder.itemView.setOnLongClickListener {
+            onLongClick(folder)
+            true
+        }
     }
 
     override fun getItemCount(): Int = folders.size

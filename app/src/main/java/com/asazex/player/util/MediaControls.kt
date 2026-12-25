@@ -44,6 +44,13 @@ object MediaControls {
     fun stepTarget(currentMs: Long, direction: Int, durationMs: Long): Long =
         clampSeekTarget(currentMs + direction * SEEK_STEP_MS, durationMs)
 
+    /** v2.9: fast-seek step is a Settings choice (5/10/15/30 seconds). */
+    fun stepTarget(
+        currentMs: Long, direction: Int, durationMs: Long, stepMs: Long
+    ): Long = clampSeekTarget(
+        currentMs + direction * stepMs.coerceAtLeast(1_000L), durationMs
+    )
+
     /**
      * Seek-bar scrubbing state machine. Dragging only previews the
      * target; exactly one seek is committed, on release. This prevents

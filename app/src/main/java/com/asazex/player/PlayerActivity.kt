@@ -17,6 +17,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -76,7 +77,9 @@ import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaControls
+import com.asazex.player.data.AppSettings
 import com.asazex.player.util.PlayerGestureEngine
+import com.asazex.player.util.SettingsLogic
 import com.asazex.player.util.VaultLogic
 import com.asazex.player.util.ZoomEngine
 import java.io.File
@@ -95,6 +98,9 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var audioManager: AudioManager
     private var player: ExoPlayer? = null
     private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private lateinit var appSettings: AppSettings
+    private var lastKidsTouchAt = 0L
 
     private var videoIds: LongArray = LongArray(0)
     private var directUris: Array<String> = emptyArray()
@@ -227,6 +233,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
         store = PlaybackStore(this)
+        appSettings = AppSettings(this)
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -264,6 +271,20 @@ class PlayerActivity : AppCompatActivity() {
         binding.hwLabel.text = decoderLabel()
         binding.hwLabel.setOnClickListener { showDecoderDialog() }
         applySubtitleStyle()
+        // v2.9 Settings: default aspect ratio + PiP on/off.
+        resizeIndex = when (appSettings.defaultAspect) {
+            SettingsLogic.ASPECT_CROP -> 1
+            SettingsLogic.ASPECT_STRETCH -> 3
+            else -> 0
+        }
+        resizeMode = when (resizeIndex) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        binding.playerView.resizeMode = resizeMode
+        binding.pipButton.visibility =
+            if (appSettings.pipEnabled) View.VISIBLE else View.GONE
 
         binding.toolScroll.visibility =
             if (prefs.getBoolean(KEY_SHORTCUTS, true)) View.VISIBLE else View.GONE
@@ -323,6 +344,17 @@ class PlayerActivity : AppCompatActivity() {
                 .setMaxVideoFrameRate(Int.MAX_VALUE)
                 .clearViewportSizeConstraints()
                 .setAllowMultipleAdaptiveSelections(true)
+                // v2.9 Settings: preferred audio/subtitle language and
+                // subtitles on/off by default.
+                .setPreferredAudioLanguage(
+                    appSettings.preferredAudioLang.ifEmpty { null }
+                )
+                .setPreferredTextLanguage(
+                    appSettings.preferredSubLang.ifEmpty { null }
+                )
+                .setTrackTypeDisabled(
+                    C.TRACK_TYPE_TEXT, !appSettings.subtitleEnabled
+                )
                 .build()
         }
         // Local files: resume quickly after a seek/rebuffer instead of
@@ -348,6 +380,7 @@ class PlayerActivity : AppCompatActivity() {
             )
         )
         binding.playerView.player = exoPlayer
+        applyVolumeBoost(exoPlayer)
         exoPlayer.setWakeMode(C.WAKE_MODE_LOCAL)
         exoPlayer.shuffleModeEnabled = shuffleOn
         exoPlayer.repeatMode = loopMode
@@ -404,13 +437,19 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             startIndex
         }
-        val resumeMs = if (retryPositionMs >= 0) {
+        val savedResumeMs = if (retryPositionMs >= 0) {
             retryPositionMs
         } else {
             store.resumePosition(currentMediaKey(startIndex))
         }
+        // v2.9 Settings: Resume ask / always / never.
+        val resumeMs = if (retryPositionMs >= 0) savedResumeMs
+        else SettingsLogic.effectiveResumeMs(appSettings.resumeMode, savedResumeMs)
         exoPlayer.setMediaItems(itemsWithSubtitle, effectiveIndex, resumeMs)
-        if (retryIndex < 0 && resumeMs > 5_000L) showResumeToast(startIndex)
+        if (retryIndex < 0 && SettingsLogic.resumeAction(
+                appSettings.resumeMode, savedResumeMs
+            ) == SettingsLogic.ResumeAction.RESUME_WITH_PILL
+        ) showResumeToast(startIndex)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
 
@@ -445,6 +484,10 @@ class PlayerActivity : AppCompatActivity() {
             ) {
                 // Seek landed: republish lock-screen position at once.
                 refreshMediaControls()
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                player?.let { applyVolumeBoost(it) }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -498,6 +541,47 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             Toast.makeText(this, R.string.playback_cannot_play, Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * v2.9 Volume Boost: real gain via LoudnessEnhancer on the player's
+     * audio session (100% = no boost, up to 200%). Some phones limit
+     * the effect; failure is silent and playback continues normally.
+     */
+    private fun applyVolumeBoost(exoPlayer: ExoPlayer) {
+        try {
+            loudnessEnhancer?.release()
+        } catch (e: Exception) {
+            // ignore
+        }
+        loudnessEnhancer = null
+        if (!appSettings.volumeBoostOn) return
+        val gainMb = SettingsLogic.boostGainMb(appSettings.volumeBoostPercent)
+        if (gainMb <= 0) return
+        try {
+            loudnessEnhancer = LoudnessEnhancer(exoPlayer.audioSessionId).apply {
+                setTargetGain(gainMb)
+                enabled = true
+            }
+        } catch (e: Exception) {
+            loudnessEnhancer = null
+        }
+    }
+
+    /** v2.9 Fade on seeking: dip volume around a seek when enabled. */
+    private fun seekWithFade(seek: () -> Unit) {
+        val p = player
+        if (!appSettings.fadeOnSeek || p == null || muted) {
+            seek()
+            return
+        }
+        val targetVolume = p.volume
+        p.volume = targetVolume * 0.15f
+        seek()
+        handler.postDelayed({
+            player?.volume = targetVolume * 0.55f
+            handler.postDelayed({ player?.volume = targetVolume }, 140L)
+        }, 140L)
     }
 
     private fun currentVideoId(): Long? {
@@ -658,7 +742,7 @@ class PlayerActivity : AppCompatActivity() {
                 val target = scrubController.onRelease(
                     seekBar.progress, p?.duration ?: 0L, p?.currentPosition ?: 0L
                 )
-                if (target != null) p?.seekTo(target)
+                if (target != null) seekWithFade { p?.seekTo(target) }
                 scheduleHide()
             }
         })
@@ -685,7 +769,18 @@ class PlayerActivity : AppCompatActivity() {
         binding.pipButton.setOnClickListener { enterPip() }
         binding.resizeButton.setOnClickListener { cycleResizeMode() }
         binding.lockButton.setOnClickListener { setLocked(true) }
-        binding.unlockButton.setOnClickListener { setLocked(false) }
+        binding.unlockButton.setOnClickListener {
+            // v2.9 Kids Lock: a plain tap does not unlock.
+            if (appSettings.kidsLock) {
+                showCenterLabel("🔒 লম্বা চাপ দাও (Long press to unlock)")
+            } else {
+                setLocked(false)
+            }
+        }
+        binding.unlockButton.setOnLongClickListener {
+            setLocked(false)
+            true
+        }
     }
 
     private fun setLocked(value: Boolean) {
@@ -2201,10 +2296,15 @@ class PlayerActivity : AppCompatActivity() {
             .setSingleChoiceItems(
                 titles.toTypedArray(), p.currentMediaItemIndex
             ) { dialog, which ->
-                val resumeMs = store.resumePosition(currentMediaKey(which))
+                val savedMs = store.resumePosition(currentMediaKey(which))
+                val resumeMs = SettingsLogic.effectiveResumeMs(
+                    appSettings.resumeMode, savedMs
+                )
                 p.seekTo(which, resumeMs)
                 p.play()
-                if (resumeMs > 5_000L) showResumeToast(which)
+                if (SettingsLogic.resumeAction(appSettings.resumeMode, savedMs) ==
+                    SettingsLogic.ResumeAction.RESUME_WITH_PILL
+                ) showResumeToast(which)
                 dialog.dismiss()
             }
             .showTracked()
@@ -2429,20 +2529,26 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onDoubleTapSeek(direction: Int) {
-                    // Undo the first tap's toggle, then seek +-10s.
+                    if (!appSettings.gestureDoubleTap) return
+                    // Undo the first tap's toggle, then seek by the
+                    // Settings fast-seek step (5/10/15/30s).
                     setControlsVisible(controlsBeforeFirstTap)
                     player?.let { p ->
-                        p.seekTo(
-                            MediaControls.stepTarget(
-                                p.currentPosition, direction, p.duration
+                        seekWithFade {
+                            p.seekTo(
+                                MediaControls.stepTarget(
+                                    p.currentPosition, direction, p.duration,
+                                    appSettings.fastSeekSeconds * 1_000L
+                                )
                             )
-                        )
+                        }
                         showDoubleTapIndicator(direction < 0)
                         handler.postDelayed({ hideIndicator() }, 600)
                     }
                 }
 
                 override fun onSeekDrag(fraction: Float) {
+                    if (!appSettings.gestureSeek) return
                     val p = player ?: return
                     val duration = p.duration
                     if (duration <= 0) return
@@ -2458,17 +2564,19 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onSeekCommit(fraction: Float) {
+                    if (!appSettings.gestureSeek) return
                     val p = player ?: return
                     val duration = p.duration
                     if (duration <= 0) return
                     val target = (p.currentPosition +
                         seekDeltaFor(fraction, duration)).coerceIn(0, duration)
                     if (MediaControls.shouldSeek(p.currentPosition, target)) {
-                        p.seekTo(target)
+                        seekWithFade { p.seekTo(target) }
                     }
                 }
 
                 override fun onBrightnessDrag(fraction: Float) {
+                    if (!appSettings.gestureBrightness) return
                     val brightness =
                         (startBrightness + fraction).coerceIn(0.01f, 1f)
                     val params = window.attributes
@@ -2480,6 +2588,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onVolumeDrag(fraction: Float) {
+                    if (!appSettings.gestureVolume) return
                     val maxVolume =
                         audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     if (maxVolume <= 0) return
@@ -2503,7 +2612,19 @@ class PlayerActivity : AppCompatActivity() {
         )
         binding.touchLayer.setOnTouchListener { view, event ->
             if (inPip) return@setOnTouchListener false
-            if (locked) return@setOnTouchListener true // swallow; unlock btn is above
+            if (locked) {
+                // v2.9 Kids Lock touch effect: show the lock, do nothing.
+                if (appSettings.kidsLock &&
+                    event.actionMasked == MotionEvent.ACTION_DOWN
+                ) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastKidsTouchAt > 700L) {
+                        lastKidsTouchAt = now
+                        showCenterLabel("🔒")
+                    }
+                }
+                return@setOnTouchListener true // swallow; unlock btn is above
+            }
             val w = view.width.toFloat()
             val h = view.height.toFloat()
             when (event.actionMasked) {
@@ -2700,7 +2821,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showDoubleTapIndicator(isLeft: Boolean) {
         val indicator = binding.gestureIndicator
-        indicator.text = if (isLeft) "⏪  -10s" else "+10s  ⏩"
+        val step = appSettings.fastSeekSeconds
+        indicator.text = if (isLeft) "⏪  -${step}s" else "+${step}s  ⏩"
         val params = indicator.layoutParams as FrameLayout.LayoutParams
         params.gravity = Gravity.CENTER_VERTICAL or
             if (isLeft) Gravity.LEFT else Gravity.RIGHT
@@ -2714,6 +2836,7 @@ class PlayerActivity : AppCompatActivity() {
     // ----- Picture-in-Picture -----
 
     private fun enterPip() {
+        if (!appSettings.pipEnabled) return
         resetZoom() // PiP window always shows the full frame
         val ratio = if (videoWidth > 0 && videoHeight > 0) {
             Rational(videoWidth, videoHeight)
@@ -2811,6 +2934,12 @@ class PlayerActivity : AppCompatActivity() {
             // ignore
         }
         equalizer = null
+        try {
+            loudnessEnhancer?.release()
+        } catch (e: Exception) {
+            // ignore
+        }
+        loudnessEnhancer = null
         binding.playerView.player = null
         player?.release()
         player = null

@@ -245,4 +245,6 @@ See all your phones from one place. Each phone keeps its own Privacy Gmail; acce
     <string name="photo_wallpaper_failed">Could not set wallpaper. / ওয়ালপেপার করা যায়নি।</string>
     <string name="photo_cannot_show">এই ফটোটা এই ফোনে দেখানো যাচ্ছে না। ফরম্যাটটা ফোনে সাপোর্ট নাও করতে পারে।\nThis photo cannot be shown on this phone. Its format may not be supported.</string>
     <string name="photo_counter">%1$d / %2$d</string>
+    <string name="menu_quit">Quit</string>
+    <string name="hide_folder">Hide folder</string>
 </resources>
