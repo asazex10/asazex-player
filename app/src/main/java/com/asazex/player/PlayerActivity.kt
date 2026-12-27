@@ -145,6 +145,10 @@ class PlayerActivity : AppCompatActivity() {
     private var abEnd = -1L
     private var sleepEndAt = 0L
     private var scrubbing = false
+    // v3.5 seek watchdog: if a seek leaves the player buffering with
+    // playWhenReady set for too long, nudge it once (prepare + play)
+    // instead of sitting stopped forever, as reported on the phone.
+    private var seekWatchdog: Runnable? = null
     private val scrubController = MediaControls.ScrubSeekController()
     private var closedFromNotification = false
     private var notificationArtwork: Bitmap? = null
@@ -600,6 +604,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) cancelSeekWatchdog()
                 updatePlayPauseIcon()
                 updateProgress()
                 refreshMediaControls()
@@ -828,6 +833,47 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * v3.5: seek and restore the play state from before the drag.
+     * Was playing -> play() again immediately (a seek alone could
+     * leave the player stopped/buffering on the phone). Was paused ->
+     * stay paused, the frame still moves to the target.
+     */
+    private fun seekAndRestore(targetMs: Long, resumePlaying: Boolean) {
+        val p = player ?: return
+        seekWithFade { p.seekTo(targetMs) }
+        if (resumePlaying) {
+            p.playWhenReady = true
+            p.play()
+            armSeekWatchdog(targetMs)
+        }
+        updatePlayPauseIcon()
+    }
+
+    private fun armSeekWatchdog(targetMs: Long) {
+        seekWatchdog?.let { handler.removeCallbacks(it) }
+        val runnable = Runnable {
+            val p = player ?: return@Runnable
+            if (p.playWhenReady &&
+                (p.playbackState == Player.STATE_BUFFERING ||
+                    p.playbackState == Player.STATE_IDLE)
+            ) {
+                // Stuck after the seek: re-prepare at the target and play.
+                p.seekTo(targetMs)
+                p.prepare()
+                p.playWhenReady = true
+                p.play()
+            }
+        }
+        seekWatchdog = runnable
+        handler.postDelayed(runnable, SEEK_WATCHDOG_MS)
+    }
+
+    private fun cancelSeekWatchdog() {
+        seekWatchdog?.let { handler.removeCallbacks(it) }
+        seekWatchdog = null
+    }
+
     private fun setupSeekBar() {
         // v2.0: dragging only previews the target; exactly one seek is
         // committed on release (ScrubSeekController), and a drag that
@@ -850,7 +896,11 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
                 scrubbing = true
-                scrubController.onStartTracking()
+                // Capture play state BEFORE the drag (playWhenReady, so
+                // a buffering-but-playing video also counts as playing).
+                scrubController.onStartTracking(
+                    wasPlaying = player?.playWhenReady == true
+                )
                 handler.removeCallbacks(hideRunnable)
             }
 
@@ -858,10 +908,19 @@ class PlayerActivity : AppCompatActivity() {
                 scrubbing = false
                 hideSeekBubble()
                 val p = player
-                val target = scrubController.onRelease(
-                    seekBar.progress, p?.duration ?: 0L, p?.currentPosition ?: 0L
+                val current = p?.currentPosition ?: 0L
+                val command = scrubController.onReleaseCommand(
+                    seekBar.progress, p?.duration ?: 0L, current
                 )
-                if (target != null) seekWithFade { p?.seekTo(target) }
+                if (command != null) {
+                    if (scrubController.seekNeeded(command, current)) {
+                        seekAndRestore(command.targetMs, command.resumePlaying)
+                    } else if (command.resumePlaying) {
+                        // Tiny drag: no seek, but never leave it stopped.
+                        p?.playWhenReady = true
+                        p?.play()
+                    }
+                }
                 scheduleHide()
             }
         })
@@ -3094,14 +3153,13 @@ class PlayerActivity : AppCompatActivity() {
                     // Settings fast-seek step (5/10/15/30s).
                     setControlsVisible(controlsBeforeFirstTap)
                     player?.let { p ->
-                        seekWithFade {
-                            p.seekTo(
-                                MediaControls.stepTarget(
-                                    p.currentPosition, direction, p.duration,
-                                    appSettings.fastSeekSeconds * 1_000L
-                                )
-                            )
-                        }
+                        seekAndRestore(
+                            MediaControls.stepTarget(
+                                p.currentPosition, direction, p.duration,
+                                appSettings.fastSeekSeconds * 1_000L
+                            ),
+                            p.playWhenReady
+                        )
                         showDoubleTapIndicator(direction < 0)
                         handler.postDelayed({ hideIndicator() }, 600)
                     }
@@ -3131,7 +3189,7 @@ class PlayerActivity : AppCompatActivity() {
                     val target = (p.currentPosition +
                         seekDeltaFor(fraction, duration)).coerceIn(0, duration)
                     if (MediaControls.shouldSeek(p.currentPosition, target)) {
-                        seekWithFade { p.seekTo(target) }
+                        seekAndRestore(target, p.playWhenReady)
                     }
                 }
 
@@ -3628,6 +3686,7 @@ class PlayerActivity : AppCompatActivity() {
 
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val AUTO_HIDE_MS = 3_500L
+        private const val SEEK_WATCHDOG_MS = 2_500L
         private const val MAX_SEEK_MS = 180_000f
     }
 }

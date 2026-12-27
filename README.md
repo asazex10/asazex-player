@@ -26,6 +26,11 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.5** — Home rows compacted to the preview proportions (60dp rows,
+  58x44dp folders, 20dp badge, 38dp chips, 56dp FAB) so about 10 folders
+  fit like the reference; seek fix: dragging the seek bar (or swipe /
+  double-tap seek) now restores playing afterwards, with a watchdog that
+  re-prepares once if a seek leaves the player buffering.
 - **v3.4** — Home design fix matched to the reference screenshot:
   spaced top-bar icons, folder silhouette with a clear tab, chip glyphs,
   denser folder rows (~9-10 on screen), badge straddling the folder.
@@ -213,6 +218,11 @@ license file if you redistribute it.
 
 ## Changelog
 
+- **v3.5** — Home rows compacted to the preview proportions (60dp rows,
+  58x44dp folders, 20dp badge, 38dp chips, 56dp FAB) so about 10 folders
+  fit like the reference; seek fix: dragging the seek bar (or swipe /
+  double-tap seek) now restores playing afterwards, with a watchdog that
+  re-prepares once if a seek leaves the player buffering.
 - **v3.4** — Home design fix matched to the reference screenshot:
   spaced top-bar icons, folder silhouette with a clear tab, chip glyphs,
   denser folder rows (~9-10 on screen), badge straddling the folder.

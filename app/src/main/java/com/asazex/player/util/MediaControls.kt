@@ -57,13 +57,20 @@ object MediaControls {
      * a seek storm (one decoder flush per progress change) while the
      * finger is moving.
      */
+    /** What to do when the finger lifts: seek, and whether to play. */
+    data class ReleaseCommand(val targetMs: Long, val resumePlaying: Boolean)
+
     class ScrubSeekController(private val maxProgress: Int = 1000) {
         var isScrubbing: Boolean = false
             private set
+        /** playWhenReady captured when the drag began (v3.5). */
+        var wasPlaying: Boolean = false
+            private set
         private var lastProgress: Int = 0
 
-        fun onStartTracking() {
+        fun onStartTracking(wasPlaying: Boolean = false) {
             isScrubbing = true
+            this.wasPlaying = wasPlaying
         }
 
         /** Returns the preview target for display, or null. Never seeks. */
@@ -79,7 +86,23 @@ object MediaControls {
          * A second call without a new drag also returns null, so a
          * duplicate release event cannot seek twice.
          */
-        fun onRelease(progress: Int, durationMs: Long, currentMs: Long): Long? {
+        fun onRelease(progress: Int, durationMs: Long, currentMs: Long): Long? =
+            onReleaseCommand(progress, durationMs, currentMs)?.targetMs
+
+        /**
+         * v3.5: the release command also carries whether playback must
+         * resume. The phone report was "dragging stops the video and it
+         * stays stopped": after a seek the player could sit paused /
+         * buffering with playWhenReady lost, so the caller now re-asserts
+         * play() whenever the video was playing before the drag. When it
+         * was paused before, it stays paused and only the frame moves.
+         * A drag inside the deadband still returns a command with
+         * targetMs = currentMs so the caller can restore play state
+         * without a decoder flush; seekNeeded says whether to seek.
+         */
+        fun onReleaseCommand(
+            progress: Int, durationMs: Long, currentMs: Long
+        ): ReleaseCommand? {
             if (!isScrubbing) return null
             isScrubbing = false
             if (durationMs <= 0) return null
@@ -87,11 +110,19 @@ object MediaControls {
                 durationMs * progress.coerceIn(0, maxProgress) / maxProgress,
                 durationMs
             )
-            return if (shouldSeek(currentMs, target)) target else null
+            return if (shouldSeek(currentMs, target)) {
+                ReleaseCommand(target, wasPlaying)
+            } else {
+                ReleaseCommand(currentMs, wasPlaying)
+            }
         }
+
+        fun seekNeeded(command: ReleaseCommand, currentMs: Long): Boolean =
+            shouldSeek(currentMs, command.targetMs)
 
         fun onCancel() {
             isScrubbing = false
+            wasPlaying = false
         }
     }
 
