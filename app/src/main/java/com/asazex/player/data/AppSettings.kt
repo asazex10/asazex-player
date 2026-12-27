@@ -39,6 +39,61 @@ class AppSettings(context: Context) {
         get() = uiPrefs.getInt(KEY_SORT, 0)
         set(v) = uiPrefs.edit().putInt(KEY_SORT, v.coerceIn(0, 2)).apply()
 
+    // ----- v3.1 View / Sort dialog -----
+    /** "all_folders" (incl. hidden), "files" (flat), "folders". */
+    var viewMode: String
+        get() = prefs.getString(KEY_VIEW_MODE, null)
+            ?.takeIf { it in VIEW_MODES } ?: VIEW_FOLDERS
+        set(v) = prefs.edit()
+            .putString(KEY_VIEW_MODE, if (v in VIEW_MODES) v else VIEW_FOLDERS)
+            .apply()
+
+    /** title/date/played/status/length/size/resolution/path/framerate/type */
+    var sortField: String
+        get() = prefs.getString(KEY_SORT_FIELD, null)
+            ?.takeIf { it in SORT_FIELDS } ?: legacySortField()
+        set(v) {
+            val field = if (v in SORT_FIELDS) v else SORT_DATE
+            prefs.edit().putString(KEY_SORT_FIELD, field).apply()
+            // Keep the legacy ordinal in step for photo sorting etc.
+            sortOrdinal = when (field) {
+                SORT_TITLE -> 1
+                SORT_SIZE -> 2
+                else -> 0
+            }
+        }
+
+    private fun legacySortField(): String = when (sortOrdinal) {
+        1 -> SORT_TITLE
+        2 -> SORT_SIZE
+        else -> SORT_DATE
+    }
+
+    /** true = Oldest / A-Z first, false = Newest / Z-A first. */
+    var sortAscending: Boolean
+        get() = prefs.getBoolean(KEY_SORT_ASC, false)
+        set(v) = prefs.edit().putBoolean(KEY_SORT_ASC, v).apply()
+
+    var showDuration: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_DURATION, true)
+        set(v) = prefs.edit().putBoolean(KEY_SHOW_DURATION, v).apply()
+
+    var showNewLabel: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_NEW_LABEL, true)
+        set(v) = prefs.edit().putBoolean(KEY_SHOW_NEW_LABEL, v).apply()
+
+    var showVideoInfo: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_VIDEO_INFO, false)
+        set(v) = prefs.edit().putBoolean(KEY_SHOW_VIDEO_INFO, v).apply()
+
+    var showSrtBadge: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_SRT, true)
+        set(v) = prefs.edit().putBoolean(KEY_SHOW_SRT, v).apply()
+
+    var showResumeBar: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_RESUME_BAR, true)
+        set(v) = prefs.edit().putBoolean(KEY_SHOW_RESUME_BAR, v).apply()
+
     var hiddenFolders: Set<String>
         get() = prefs.getStringSet(KEY_HIDDEN_FOLDERS, emptySet()) ?: emptySet()
         set(v) = prefs.edit().putStringSet(KEY_HIDDEN_FOLDERS, v).apply()
@@ -162,6 +217,23 @@ class AppSettings(context: Context) {
     var quitButton: Boolean
         get() = prefs.getBoolean(KEY_QUIT, false)
         set(v) = prefs.edit().putBoolean(KEY_QUIT, v).apply()
+
+    /** v3.1 App Language: "bn" or "en" (settings headers/rows). */
+    var appLanguage: String
+        get() = if (prefs.getString(KEY_APP_LANGUAGE, null) == "bn") "bn" else "en"
+        set(v) = prefs.edit()
+            .putString(KEY_APP_LANGUAGE, if (v == "bn") "bn" else "en").apply()
+
+    /**
+     * v3.1 Development > Reset settings. Clears only the three settings
+     * preference files; Privacy vault, admin, playlists and resume
+     * positions live elsewhere and are untouched.
+     */
+    fun resetSettings() {
+        prefs.edit().clear().apply()
+        uiPrefs.edit().clear().apply()
+        playerPrefs.edit().clear().apply()
+    }
 
     // ----- Export / Import -----
 
@@ -308,5 +380,34 @@ class AppSettings(context: Context) {
         private const val KEY_SUB_LANG = "preferred_sub_lang"
         private const val KEY_THEME = "theme"
         private const val KEY_QUIT = "quit_button"
+        private const val KEY_VIEW_MODE = "view_mode"
+        private const val KEY_SORT_FIELD = "sort_field"
+        private const val KEY_SORT_ASC = "sort_ascending"
+        private const val KEY_SHOW_DURATION = "show_duration"
+        private const val KEY_SHOW_NEW_LABEL = "show_new_label"
+        private const val KEY_SHOW_VIDEO_INFO = "show_video_info"
+        private const val KEY_SHOW_SRT = "show_srt_badge"
+        private const val KEY_SHOW_RESUME_BAR = "show_resume_bar"
+        private const val KEY_APP_LANGUAGE = "app_language"
+
+        const val VIEW_ALL_FOLDERS = "all_folders"
+        const val VIEW_FILES = "files"
+        const val VIEW_FOLDERS = "folders"
+        val VIEW_MODES = listOf(VIEW_ALL_FOLDERS, VIEW_FILES, VIEW_FOLDERS)
+
+        const val SORT_TITLE = "title"
+        const val SORT_DATE = "date"
+        const val SORT_PLAYED = "played"
+        const val SORT_STATUS = "status"
+        const val SORT_LENGTH = "length"
+        const val SORT_SIZE = "size"
+        const val SORT_RESOLUTION = "resolution"
+        const val SORT_PATH = "path"
+        const val SORT_FRAMERATE = "framerate"
+        const val SORT_TYPE = "type"
+        val SORT_FIELDS = listOf(
+            SORT_TITLE, SORT_DATE, SORT_PLAYED, SORT_STATUS, SORT_LENGTH,
+            SORT_SIZE, SORT_RESOLUTION, SORT_PATH, SORT_FRAMERATE, SORT_TYPE
+        )
     }
 }

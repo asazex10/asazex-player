@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v3.2 original icon, drawn for this app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="34dp" android:height="34dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#2E8FFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M8.5,3.5h7a1.5,1.5 0,0 1,1.5 1.5v14a1.5,1.5 0,0 1,-1.5 1.5h-7A1.5,1.5 0,0 1,7 19V5A1.5,1.5 0,0 1,8.5 3.5z"/>
+    <path android:fillColor="#2E8FFF" android:pathData="M10.4,9 L14.6,12 L10.4,15z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#2E8FFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M5,8.4H2.8M4,6.6L2.4,8.4 4,10.2M19,15.6h2.2M20,13.8l1.6,1.8 -1.6,1.8"/>
+</vector>

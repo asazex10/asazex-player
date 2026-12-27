@@ -70,7 +70,16 @@ class VaultAdapter(
         holder.thumbnail.setPadding(0, 0, 0, 0)
         holder.title.text = item.displayName
         holder.playGlyph.visibility = if (item.isVideo) View.VISIBLE else View.GONE
-        loadThumb(item, holder.thumbnail)
+        if (item.isVideo || item.isImage) {
+            loadThumb(item, holder.thumbnail)
+        } else {
+            holder.thumbnail.tag = "file:" + item.file.absolutePath
+            holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            holder.thumbnail.setPadding(28, 28, 28, 28)
+            holder.thumbnail.setImageResource(
+                if (item.isAudio) R.drawable.ic_music else R.drawable.ic_open_file
+            )
+        }
         holder.itemView.setOnClickListener { onClick(item) }
         holder.itemView.setOnLongClickListener { onMenu(item, holder.menuButton); true }
         holder.menuButton.setOnClickListener { onMenu(item, it) }

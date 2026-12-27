@@ -81,28 +81,16 @@
                 android:shadowDy="1"
                 android:shadowRadius="4" />
 
-            <ImageButton
-                android:id="@+id/audioButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/audio"
-                android:padding="12dp"
-                android:src="@drawable/ic_music" />
-
-            <ImageButton
-                android:id="@+id/subtitleButton"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/subtitles"
-                android:padding="12dp"
-                android:src="@drawable/ic_subtitle" />
-
             <TextView
                 android:id="@+id/hwLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="44dp"
+                android:minHeight="44dp"
                 android:paddingLeft="6dp"
                 android:paddingRight="6dp"
                 android:text="HW"
@@ -253,6 +241,15 @@
                     android:layout_weight="1" />
 
                 <ImageButton
+                    android:id="@+id/resizeButton"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/tool_resize"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_p31_resize" />
+
+                <ImageButton
                     android:id="@+id/pipButton"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
@@ -260,29 +257,20 @@
                     android:contentDescription="@string/pip"
                     android:padding="12dp"
                     android:src="@drawable/ic_pip" />
-
-                <ImageButton
-                    android:id="@+id/resizeButton"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="@string/tool_resize"
-                    android:padding="12dp"
-                    android:src="@drawable/ic_fullscreen" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
     <ImageButton
         android:id="@+id/unlockButton"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_gravity="bottom|left"
-        android:layout_margin="12dp"
-        android:background="@drawable/bg_tool_circle"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|left"
+        android:layout_margin="10dp"
+        android:background="@drawable/ic_p31_tool_circle_dark"
         android:contentDescription="@string/tool_unlock"
-        android:padding="12dp"
-        android:src="@drawable/ic_unlock"
+        android:padding="10dp"
+        android:src="@drawable/ic_lock"
         android:visibility="gone" />
 
     <TextView
@@ -309,8 +297,17 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
+        android:gravity="center"
+        android:maxLines="2"
+        android:paddingLeft="24dp"
+        android:paddingRight="24dp"
+        android:shadowColor="#CC000000"
+        android:shadowDx="0"
+        android:shadowDy="2"
+        android:shadowRadius="6"
+        android:textAlignment="center"
         android:textColor="@color/white"
-        android:textSize="34sp"
+        android:textSize="42sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
@@ -394,7 +391,7 @@
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginLeft="16dp"
         android:layout_marginRight="16dp"
-        android:layout_marginBottom="96dp"
+        android:layout_marginBottom="118dp"
         android:background="@drawable/bg_pill"
         android:gravity="center_vertical"
         android:orientation="horizontal"

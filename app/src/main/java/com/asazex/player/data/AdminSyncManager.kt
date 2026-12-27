@@ -118,7 +118,7 @@ object AdminSyncManager {
         val vaultFiles = mutableListOf<AdminSyncLogic.FileMeta>()
         fun addVaultFiles(dir: File, folderName: String) {
             val files = try {
-                dir.listFiles()?.filter { it.isFile } ?: emptyList()
+                VaultLogic.vaultFiles(dir)
             } catch (e: Exception) {
                 emptyList()
             }

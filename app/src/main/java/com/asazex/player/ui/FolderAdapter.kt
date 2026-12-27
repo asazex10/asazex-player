@@ -1,6 +1,7 @@
 package com.asazex.player.ui
 
 import android.view.LayoutInflater
+import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -17,6 +18,16 @@ class FolderAdapter(
 
     /** v2.9 Settings: 'New' badge period in days. */
     var newBadgeDays: Int = 7
+
+    /** v3.1: bucket of the last-played video; its name shows cyan. */
+    var highlightBucketId: Long? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                @Suppress("NotifyDataSetChanged")
+                notifyDataSetChanged()
+            }
+        }
 
     private var folders: List<VideoFolder> = emptyList()
 
@@ -53,6 +64,10 @@ class FolderAdapter(
     override fun onBindViewHolder(holder: FolderViewHolder, position: Int) {
         val folder = folders[position]
         holder.title.text = folder.name
+        holder.title.setTextColor(
+            if (folder.bucketId == highlightBucketId) Color.parseColor("#4FC3F7")
+            else Color.parseColor("#F5F8FB")
+        )
         holder.count.text = if (folder.videos.size == 1) {
             holder.itemView.context.getString(R.string.video_count_one)
         } else {

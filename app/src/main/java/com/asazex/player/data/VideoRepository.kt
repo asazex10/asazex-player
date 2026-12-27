@@ -22,7 +22,8 @@ object VideoRepository {
             MediaStore.Video.Media.BUCKET_ID,
             MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
             MediaStore.Video.Media.WIDTH,
-            MediaStore.Video.Media.HEIGHT
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.MIME_TYPE
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Video.Media.RELATIVE_PATH)
@@ -49,6 +50,7 @@ object VideoRepository {
                 cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
             val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+            val mimeCol = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
             val relativePathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
             } else {
@@ -76,7 +78,9 @@ object VideoRepository {
                         width = cursor.getInt(widthCol),
                         height = cursor.getInt(heightCol),
                         dateAddedSec = cursor.getLong(addedCol),
-                        hasSrt = srtKey(relativePath, title) in srtKeys
+                        hasSrt = srtKey(relativePath, title) in srtKeys,
+                        relativePath = relativePath ?: "",
+                        mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "" else ""
                     )
                 )
             }
@@ -141,7 +145,9 @@ object VideoRepository {
                             width = 0,
                             height = 0,
                             dateAddedSec = cursor.getLong(4),
-                            hasSrt = false
+                            hasSrt = false,
+                            relativePath = relativePath,
+                            mimeType = cursor.getString(6) ?: ""
                         )
                     )
                 }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Privacy Vault generic files, shared only on an explicit tap
+         inside the unlocked vault via a temporary read grant. -->
+    <files-path name="vault" path="vault/" />
+</paths>

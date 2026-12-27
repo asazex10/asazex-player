@@ -1,6 +1,7 @@
 package com.asazex.player
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.Dialog
 import android.app.PictureInPictureParams
 import android.content.ContentUris
@@ -25,6 +26,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.InputType
 import android.util.Rational
 import android.util.TypedValue
 import android.view.Gravity
@@ -36,6 +38,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.provider.Settings
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.RadioButton
@@ -47,6 +50,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -73,6 +77,8 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import com.asazex.player.data.PlaybackStore
+import com.asazex.player.data.VaultAccountStore
+import com.asazex.player.data.VaultMoveController
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
@@ -88,6 +94,7 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 class PlayerActivity : AppCompatActivity() {
@@ -109,6 +116,11 @@ class PlayerActivity : AppCompatActivity() {
     // passes ids AND uris (v2.3, so mkv/ts/etc. from MediaStore.Files
     // keep their correct URI); that is not direct/vault playback.
     private val isDirect: Boolean get() = directUris.isNotEmpty() && videoIds.isEmpty()
+    // v3.1 network stream (intent extra "stream_url" or Network Stream
+    // dialog): a single remote item, no resume, no prev/next.
+    private var streamUrl: String? = null
+    private var streamTitle: String? = null
+    private val isStream: Boolean get() = !streamUrl.isNullOrBlank()
     private var startIndex: Int = 0
     private var mediaType: String = MEDIA_VIDEO
     private val isAudio: Boolean get() = mediaType == MEDIA_AUDIO
@@ -163,8 +175,63 @@ class PlayerActivity : AppCompatActivity() {
             if (uri != null) attachExternalAudio(uri)
         }
 
+    // v3.1 More-page file actions (Delete / Rename / Lock-in-Privacy),
+    // mirroring MainActivity's scoped-storage flows.
+    private val fileExecutor = Executors.newSingleThreadExecutor()
+    private var pendingRename: Pair<Uri, String>? = null
+    private var vaultProgress: AlertDialog? = null
+    private val vaultDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            vaultMover.onConsentResult(result.resultCode == RESULT_OK)
+        }
+    private val writeRequestLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val pending = pendingRename
+            pendingRename = null
+            if (result.resultCode == RESULT_OK && pending != null) {
+                applyRename(pending.first, pending.second)
+            } else if (pending != null) {
+                toast(getString(R.string.rename_failed))
+            }
+        }
+    private val trashLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                toast(getString(R.string.deleted_video))
+                finish()
+            }
+        }
+    private val vaultMover: VaultMoveController by lazy {
+        VaultMoveController(
+            activity = this,
+            executor = fileExecutor,
+            launchConsent = { sender ->
+                vaultProgress?.dismiss(); vaultProgress = null
+                vaultDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            onBusy = { busy ->
+                if (busy) {
+                    if (vaultProgress == null) {
+                        vaultProgress = AlertDialog.Builder(this)
+                            .setMessage(R.string.vault_moving)
+                            .setCancelable(false).show()
+                    }
+                } else {
+                    vaultProgress?.dismiss(); vaultProgress = null
+                }
+            },
+            onDone = { result ->
+                // Original is gone from the gallery: stop playing it.
+                if (result == VaultLogic.MoveResult.HIDDEN) finish()
+            }
+        )
+    }
+
     private class ToolViews(
         val container: View,
+        val frame: View,
         val icon: ImageView?,
         val text: TextView?,
         val dot: View,
@@ -248,6 +315,18 @@ class PlayerActivity : AppCompatActivity() {
         videoIds = intent.getLongArrayExtra(EXTRA_VIDEO_IDS) ?: LongArray(0)
         directUris = intent.getStringArrayExtra(EXTRA_URIS) ?: emptyArray()
         directTitles = intent.getStringArrayExtra(EXTRA_TITLES) ?: emptyArray()
+        // v3.1: "stream_url" (+ optional "stream_title") plays that URL
+        // as a single item, overriding any id/uri lists.
+        val streamExtra = intent.getStringExtra(EXTRA_STREAM_URL)?.trim()
+        if (!streamExtra.isNullOrBlank()) {
+            streamUrl = streamExtra
+            streamTitle = intent.getStringExtra(EXTRA_STREAM_TITLE)
+                ?.takeIf { it.isNotBlank() } ?: streamTitleFor(streamExtra)
+            videoIds = LongArray(0)
+            directUris = arrayOf(streamExtra)
+            directTitles = arrayOf(streamTitle ?: streamExtra)
+            mediaType = MEDIA_VIDEO
+        }
         val count = if (directUris.isNotEmpty()) directUris.size else videoIds.size
         startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
             .coerceIn(0, maxOf(0, count - 1))
@@ -285,6 +364,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.resizeMode = resizeMode
         binding.pipButton.visibility =
             if (appSettings.pipEnabled) View.VISIBLE else View.GONE
+        updatePrevNextVisibility()
 
         binding.toolScroll.visibility =
             if (prefs.getBoolean(KEY_SHORTCUTS, true)) View.VISIBLE else View.GONE
@@ -437,16 +517,16 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             startIndex
         }
-        val savedResumeMs = if (retryPositionMs >= 0) {
-            retryPositionMs
-        } else {
-            store.resumePosition(currentMediaKey(startIndex))
+        val savedResumeMs = when {
+            retryPositionMs >= 0 -> retryPositionMs
+            isStream -> 0L // streams never resume
+            else -> store.resumePosition(currentMediaKey(startIndex))
         }
         // v2.9 Settings: Resume ask / always / never.
         val resumeMs = if (retryPositionMs >= 0) savedResumeMs
         else SettingsLogic.effectiveResumeMs(appSettings.resumeMode, savedResumeMs)
         exoPlayer.setMediaItems(itemsWithSubtitle, effectiveIndex, resumeMs)
-        if (retryIndex < 0 && SettingsLogic.resumeAction(
+        if (!isStream && retryIndex < 0 && SettingsLogic.resumeAction(
                 appSettings.resumeMode, savedResumeMs
             ) == SettingsLogic.ResumeAction.RESUME_WITH_PILL
         ) showResumeToast(startIndex)
@@ -592,6 +672,15 @@ class PlayerActivity : AppCompatActivity() {
     private fun mediaKey(id: Long): String =
         if (isAudio) "pos_audio_$id" else "pos_$id"
 
+    private fun streamTitleFor(url: String): String =
+        Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: url
+
+    private fun updatePrevNextVisibility() {
+        val vis = if (isStream) View.GONE else View.VISIBLE
+        binding.prevButton.visibility = vis
+        binding.nextButton.visibility = vis
+    }
+
     private fun updateTitle() {
         // Titles are passed in the intent (v1.9): no MediaStore query on
         // the main thread when the player opens or the track changes.
@@ -609,6 +698,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun saveCurrentPosition() {
+        if (isStream) return
         val p = player ?: return
         val index = p.currentMediaItemIndex
         if (!isDirect && currentVideoId() == null) return
@@ -750,8 +840,6 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setupButtons() {
         binding.backButton.setOnClickListener { finish() }
-        binding.audioButton.setOnClickListener { showAudioPanel() }
-        binding.subtitleButton.setOnClickListener { showSubtitlePanel() }
         binding.moreButton.setOnClickListener { showGridMenu() }
         binding.prevButton.setOnClickListener {
             player?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }
@@ -766,7 +854,7 @@ class PlayerActivity : AppCompatActivity() {
             updatePlayPauseIcon()
             scheduleHide()
         }
-        binding.pipButton.setOnClickListener { enterPip() }
+        binding.pipButton.setOnClickListener { enterPip(manual = true) }
         binding.resizeButton.setOnClickListener { cycleResizeMode() }
         binding.lockButton.setOnClickListener { setLocked(true) }
         binding.unlockButton.setOnClickListener {
@@ -785,10 +873,17 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setLocked(value: Boolean) {
         locked = value
+        // Locked: ONLY the small lock icon (top-left) stays visible.
         binding.unlockButton.visibility = if (value) View.VISIBLE else View.GONE
         if (value) {
             handler.removeCallbacks(hideRunnable)
+            controlsVisible = false
             binding.controlsOverlay.visibility = View.GONE
+            hideResumeToast()
+            hideSeekBubble()
+            hideSideSlider()
+            hideIndicator()
+            centerLabel.visibility = View.GONE
             Toast.makeText(this, "Controls locked", Toast.LENGTH_SHORT).show()
         } else {
             setControlsVisible(true)
@@ -804,8 +899,24 @@ class PlayerActivity : AppCompatActivity() {
         }
         binding.playerView.resizeMode = resizeMode
         resetZoom() // resize button also clears any pinch zoom
+        applyResizeToolBackgrounds()
         showCenterLabel(RESIZE_LABELS[resizeIndex])
         scheduleHide()
+    }
+
+    /** In a resize mode the tool icons sit on dark circles (reference). */
+    private fun applyResizeToolBackgrounds() {
+        val inResize = resizeIndex != 0
+        for (views in toolViews.values) {
+            if (inResize) views.frame.setBackgroundResource(
+                R.drawable.ic_p31_tool_circle_dark
+            ) else views.frame.background = null
+        }
+        if (inResize) binding.resizeButton.setBackgroundResource(
+            R.drawable.ic_p31_tool_circle_dark
+        ) else binding.resizeButton.setBackgroundResource(
+            android.R.drawable.list_selector_background
+        )
     }
 
     private fun showCenterLabel(text: String) {
@@ -857,8 +968,8 @@ class PlayerActivity : AppCompatActivity() {
         ToolDef(KEY_EQUALIZER, R.string.tool_equalizer, R.drawable.ic_equalizer),
         ToolDef(KEY_SPEED, R.string.speed, 0, "1X"),
         ToolDef(KEY_SCREENSHOT, R.string.tool_screenshot, R.drawable.ic_screenshot),
-        ToolDef(KEY_BACKGROUND, R.string.tool_background_play, R.drawable.ic_background_play),
-        ToolDef(KEY_ROTATION, R.string.tool_rotation, R.drawable.ic_rotation)
+        ToolDef(KEY_BACKGROUND, R.string.tool_background_play, R.drawable.ic_headphones),
+        ToolDef(KEY_ROTATION, R.string.tool_rotation, R.drawable.ic_p31_rotation_diamond)
     )
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -867,7 +978,13 @@ class PlayerActivity : AppCompatActivity() {
         binding.toolRow.removeAllViews()
         toolViews.clear()
         speedTextView = null
-        val visibleDefs = if (toolsExpanded) toolDefs else toolDefs.filter {
+        // Portrait collapsed: equalizer, 1X, screenshot, headphones,
+        // rotation diamond, '>'. Landscape or expanded: the full
+        // labelled row (Night Mode ... Screen Rotation).
+        val isLandscape = resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+        val showAll = toolsExpanded || isLandscape
+        val visibleDefs = if (showAll) toolDefs else toolDefs.filter {
             it.key in COLLAPSED_TOOLS
         }
         // v1.9: clean outline icons, no filled circles. Active state is a
@@ -881,7 +998,7 @@ class PlayerActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
-                    dp(if (toolsExpanded) 72 else 60),
+                    dp(if (showAll) 72 else 60),
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
                 isClickable = true
@@ -939,10 +1056,10 @@ class PlayerActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(2) }
             }
             container.addView(iconFrame)
-            if (toolsExpanded) container.addView(label)
+            if (showAll) container.addView(label)
             container.setOnClickListener { onToolClicked(def.key) }
             binding.toolRow.addView(container)
-            toolViews[def.key] = ToolViews(container, iconView, textView, dot, label)
+            toolViews[def.key] = ToolViews(container, iconFrame, iconView, textView, dot, label)
         }
         // Expand ('>') / collapse ('<') button at the end of the row.
         val expandContainer = LinearLayout(this).apply {
@@ -972,8 +1089,9 @@ class PlayerActivity : AppCompatActivity() {
             buildToolRow()
             scheduleHide()
         }
-        binding.toolRow.addView(expandContainer)
+        if (!isLandscape) binding.toolRow.addView(expandContainer)
         refreshToolStates()
+        applyResizeToolBackgrounds()
     }
 
     private fun setToolActive(key: String, active: Boolean) {
@@ -1010,6 +1128,9 @@ class PlayerActivity : AppCompatActivity() {
         }
         val speed = player?.playbackParameters?.speed ?: 1f
         speedTextView?.text = formatSpeed(speed).replace("×", "X")
+        toolViews[KEY_SPEED]?.label?.text =
+            "Speed " + formatSpeed(speed).replace("×", "X")
+        setToolActive(KEY_SPEED, speed > 1.01f)
     }
 
     private fun formatSpeed(speed: Float): String =
@@ -1021,7 +1142,8 @@ class PlayerActivity : AppCompatActivity() {
                 nightMode = !nightMode
                 prefs.edit().putBoolean(KEY_NIGHT, nightMode).apply()
                 applyNightMode()
-                toast(if (nightMode) "Night Mode on" else "Night Mode off")
+                showCenterLabel(if (nightMode) "Night Mode" else "Normal Mode")
+                toast(if (nightMode) "Night Mode" else "Normal Mode")
             }
             KEY_CUSTOMISE -> showCustomiseDialog()
             KEY_SHUFFLE -> {
@@ -2070,11 +2192,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showDecoderDialog() {
         val options = arrayOf(DECODER_HW, DECODER_HW_PLUS, DECODER_SW)
-        val labels = arrayOf(
-            getString(R.string.hw_decoder),
-            getString(R.string.hw_plus_decoder),
-            getString(R.string.sw_decoder)
-        )
+        val labels = options // HW / HW+ / SW, as in the reference
         val current = options.indexOf(decoderLabel()).coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle(R.string.select_decoder)
@@ -2092,55 +2210,77 @@ class PlayerActivity : AppCompatActivity() {
     }
 
 
-    // ----- 3-dot grid menu -----
-
+/**
+     * v3.1 3-dot menu: dimmed overlay, round outline icons, 4 per row.
+     * Audio Track | Subtitle | Aspect Ratio | Speed FF (Long Press)
+     * Display Settings | Playlists | Network Stream | Information
+     * Share | Cut | Bookmark | Tutorial
+     * More >
+     * Every cell wires to the existing real function.
+     */
     private fun showGridMenu() {
         val p = player ?: return
         val dialog = Dialog(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.bg_panel)
-            setPadding(dp(14), dp(14), dp(14), dp(10))
+            setPadding(dp(10), dp(10), dp(10), dp(6))
         }
-        val grid = GridLayout(this).apply {
-            columnCount = 4
-        }
-        val speedLabel = String.format(
-            Locale.US, "%.2fX", p.playbackParameters.speed
-        )
+        val grid = GridLayout(this).apply { columnCount = 4 }
+        val speed = p.playbackParameters.speed
+        val speedText = String.format(Locale.US, "%.1fX", speed)
         data class GridItem(
-            val iconRes: Int, val label: String, val action: () -> Unit
+            val iconRes: Int,
+            val label: String,
+            val textIcon: String? = null,
+            val pinkDot: Boolean = false,
+            val longAction: (() -> Unit)? = null,
+            val action: () -> Unit
         )
         val items = listOf(
-            GridItem(R.drawable.ic_aspect, getString(R.string.aspect_ratio)) {
+            GridItem(R.drawable.ic_p31_audio_track, "Audio Track") {
+                showAudioPanel()
+            },
+            GridItem(R.drawable.ic_subtitle, "Subtitle") {
+                showSubtitlePanel()
+            },
+            GridItem(R.drawable.ic_p31_aspect, "Aspect Ratio") {
                 cycleResizeMode()
             },
-            GridItem(R.drawable.ic_sync, "${getString(R.string.speed)}\n$speedLabel") {
-                showSpeedDialog()
-            },
-            GridItem(R.drawable.ic_display, getString(R.string.display_settings)) {
+            GridItem(
+                0, "Speed FF\n(Long Press)", textIcon = speedText,
+                pinkDot = speed > 1.01f,
+                action = { cycleSpeedFf() },
+                longAction = {
+                    toast(
+                        "Speed FF: tap cycles speed. Long-press the video " +
+                            "for fast-forward feel — এখন স্পিড " + speedText
+                    )
+                }
+            ),
+            GridItem(R.drawable.ic_p31_display, "Display Settings") {
                 showDisplaySettings()
             },
-            GridItem(R.drawable.ic_playlist, getString(R.string.playlists)) {
+            GridItem(R.drawable.ic_p31_playlist, "Playlists") {
                 showPlaylistDialog()
             },
-            GridItem(R.drawable.ic_info, getString(R.string.information)) {
+            GridItem(R.drawable.ic_p31_network, "Network Stream") {
+                showNetworkStreamDialog()
+            },
+            GridItem(R.drawable.ic_p31_info, "Information") {
                 showInformationDialog()
             },
-            GridItem(R.drawable.ic_share, getString(R.string.menu_share)) {
-                shareCurrentMedia()
-            },
-            GridItem(R.drawable.ic_cut, getString(R.string.cut_out)) {
+            GridItem(R.drawable.ic_share, "Share") { shareCurrentMedia() },
+            GridItem(R.drawable.ic_p31_cut, "Cut") {
                 takeScreenshot()
                 toast("Frame saved. Clip cutting is not supported yet.")
             },
-            GridItem(R.drawable.ic_bookmark, getString(R.string.bookmark)) {
+            GridItem(R.drawable.ic_p31_bookmark, "Bookmark") {
                 showBookmarkDialog()
             },
-            GridItem(R.drawable.ic_tutorial, getString(R.string.tutorial)) {
+            GridItem(R.drawable.ic_p31_tutorial, "Tutorial") {
                 showTutorialDialog()
             },
-            GridItem(R.drawable.ic_grid_menu, getString(R.string.more)) {
+            GridItem(R.drawable.ic_chevron_right, "More") {
                 showMoreListDialog()
             }
         )
@@ -2149,89 +2289,447 @@ class PlayerActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = GridLayout.LayoutParams().apply {
-                    width = dp(76)
+                    width = dp(80)
                     height = ViewGroup.LayoutParams.WRAP_CONTENT
-                    setMargins(dp(2), dp(6), dp(2), dp(6))
+                    setMargins(dp(2), dp(7), dp(2), dp(7))
                 }
                 isClickable = true
                 isFocusable = true
+                contentDescription = item.label.replace("\n", " ")
             }
             val iconFrame = FrameLayout(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+                setBackgroundResource(R.drawable.ic_p31_circle_outline)
             }
-            iconFrame.addView(ImageView(this).apply {
-                setImageResource(item.iconRes)
-                layoutParams = FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER)
-            })
+            if (item.textIcon != null) {
+                iconFrame.addView(TextView(this).apply {
+                    text = item.textIcon
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                })
+            } else {
+                iconFrame.addView(ImageView(this).apply {
+                    setImageResource(item.iconRes)
+                    layoutParams = FrameLayout.LayoutParams(
+                        dp(25), dp(25), Gravity.CENTER
+                    )
+                })
+            }
+            if (item.pinkDot) {
+                iconFrame.addView(View(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        dp(9), dp(9), Gravity.TOP or Gravity.END
+                    ).apply { topMargin = dp(3); rightMargin = dp(3) }
+                    setBackgroundResource(R.drawable.ic_p31_dot_pink)
+                })
+            }
             cell.addView(iconFrame)
             cell.addView(TextView(this).apply {
                 text = item.label
-                textSize = 11f
+                textSize = 11.5f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
-                maxLines = 2
+                maxLines = 3
+                setShadowLayer(4f, 0f, 1f, Color.BLACK)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) }
+                ).apply { topMargin = dp(5) }
             })
             cell.setOnClickListener {
                 dialog.dismiss()
                 item.action()
             }
+            if (item.longAction != null) {
+                cell.setOnLongClickListener {
+                    item.longAction.invoke()
+                    true
+                }
+            }
             grid.addView(cell)
         }
         content.addView(grid)
-        content.addView(panelSwitchRow(
-            getString(R.string.video_as_play),
-            prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)
-        ) { value ->
-            prefs.edit().putBoolean(KEY_VIDEO_AS_PLAY, value).apply()
-            toast(
-                if (value) "Tap video to play/pause"
-                else "Tap video to show/hide controls"
-            )
-        })
-        content.addView(panelSwitchRow(
-            getString(R.string.shortcuts),
-            prefs.getBoolean(KEY_SHORTCUTS, true)
-        ) { value ->
-            prefs.edit().putBoolean(KEY_SHORTCUTS, value).apply()
-            binding.toolScroll.visibility = if (value) View.VISIBLE else View.GONE
-        })
         dialog.setContentView(content)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.TOP or Gravity.END)
+            setGravity(Gravity.CENTER)
             setLayout(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            // Dim the video behind the grid, like the reference.
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            attributes = attributes.apply { dimAmount = 0.55f }
         }
         trackDialog(dialog).show()
         scheduleHide()
     }
 
+    /** Speed FF tap: cycle 1X -> 1.25X -> 1.5X -> 2.0X -> 1X. */
+    private fun cycleSpeedFf() {
+        val p = player ?: return
+        val speeds = floatArrayOf(1.0f, 1.25f, 1.5f, 2.0f)
+        val current = p.playbackParameters.speed
+        val next = speeds.firstOrNull { it > current + 0.01f } ?: 1.0f
+        p.setPlaybackSpeed(next)
+        showCenterLabel(String.format(Locale.US, "%.2fX", next))
+        refreshToolStates()
+        scheduleHide()
+    }
+
+    /** Network Stream: paste a URL, play it in this same player. */
+    private fun showNetworkStreamDialog() {
+        val input = EditText(this).apply {
+            hint = "https://… / http://… / rtsp://…"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            if (isStream) setText(streamUrl)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Network Stream")
+            .setMessage(
+                "ভিডিওর লিংক (URL) বসান, এই প্লেয়ারেই চলবে।\n" +
+                    "Paste a stream URL; it plays in this player."
+            )
+            .setView(input)
+            .setPositiveButton("Play") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.isEmpty()) {
+                    toast("লিংক দেওয়া হয়নি / No URL entered")
+                } else {
+                    playStream(url, null)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .showTracked()
+    }
+
+    /** Switch this player to a single network stream item. */
+    private fun playStream(url: String, title: String?) {
+        val p = player ?: return
+        val clean = url.trim()
+        val scheme = Uri.parse(clean).scheme?.lowercase(Locale.US)
+        if (scheme !in setOf("http", "https", "rtsp", "rtmp")) {
+            toast("সঠিক লিংক দিন (http/https) / Enter a valid stream URL")
+            return
+        }
+        streamUrl = clean
+        streamTitle = title?.takeIf { it.isNotBlank() } ?: streamTitleFor(clean)
+        videoIds = LongArray(0)
+        directUris = arrayOf(clean)
+        directTitles = arrayOf(streamTitle ?: clean)
+        startIndex = 0
+        abStart = -1L; abEnd = -1L
+        hideResumeToast()
+        resetZoom()
+        val item = MediaItem.Builder().setUri(Uri.parse(clean))
+            .setMediaId("stream").build()
+        mediaItems = listOf(item)
+        p.setMediaItem(item)
+        p.prepare()
+        p.playWhenReady = true
+        updateTitle()
+        updatePrevNextVisibility()
+        refreshToolStates()
+        setControlsVisible(true)
+    }
+
+    /**
+     * v3.1 More page: Tools / Delete / Rename / Lock / Settings /
+     * Help / FAQ / Check for updates / Bug Report / About.
+     */
     private fun showMoreListDialog() {
         val labels = arrayOf(
-            getString(R.string.speed),
-            getString(R.string.audio_track),
-            getString(R.string.subtitle_panel),
-            getString(R.string.pip),
-            getString(R.string.details)
+            "Tools", "Delete", "Rename", "Lock", "Settings",
+            "Help", "FAQ", "Check for updates", "Bug Report", "About"
         )
         AlertDialog.Builder(this)
-            .setTitle(R.string.more)
+            .setTitle("More")
             .setItems(labels) { _, which ->
                 when (which) {
-                    0 -> showSpeedDialog()
-                    1 -> showAudioPanel()
-                    2 -> showSubtitlePanel()
-                    3 -> enterPip()
-                    4 -> showInformationDialog()
+                    0 -> {
+                        toolsExpanded = true
+                        buildToolRow()
+                        setControlsVisible(true)
+                    }
+                    1 -> confirmDeleteCurrent()
+                    2 -> showRenameCurrentDialog()
+                    3 -> lockCurrentInPrivacy()
+                    4 -> startActivity(
+                        Intent(this, SettingsActivity::class.java)
+                    )
+                    5 -> showHelpDialog()
+                    6 -> showFaqDialog()
+                    7 -> openUrl(
+                        "https://github.com/asazex10/asazex-player/releases"
+                    )
+                    8 -> shareBugReport()
+                    9 -> showAboutDialog()
                 }
             }
             .showTracked()
+    }
+
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            toast("ব্রাউজার পাওয়া যায়নি / No browser found")
+        }
+    }
+
+    private fun appVersionName(): String = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "3.1"
+    } catch (e: Exception) {
+        "3.1"
+    }
+
+    private fun showAboutDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("About")
+            .setMessage(
+                "NS. Player v" + appVersionName() + "\n" +
+                    "ফ্রি Android ভিডিও গ্যালারি ও প্লেয়ার।\n" +
+                    "A free Android video gallery and player app."
+            )
+            .setPositiveButton(R.string.ok, null)
+            .showTracked()
+    }
+
+    private fun shareBugReport() {
+        val text = buildString {
+            append("NS. Player Bug Report\n")
+            append("Version: ").append(appVersionName()).append("\n")
+            append("Phone: ").append(Build.MANUFACTURER).append(" ")
+                .append(Build.MODEL).append("\n")
+            append("Android: ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
+            append("Video: ").append(binding.videoTitle.text).append("\n")
+            append("সমস্যাটা এখানে লিখুন / Describe the problem here: ")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "NS. Player Bug Report")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Bug Report"))
+        } catch (e: Exception) {
+            toast("শেয়ার করার অ্যাপ পাওয়া যায়নি / No app found to share with")
+        }
+    }
+
+    private fun showHelpDialog() {
+        val message = """
+            • একবার ট্যাপ: বোতাম দেখাও / লুকাও
+            • ডাবল ট্যাপ বামে/ডানে: পেছনে / সামনে যাও
+            • বামে-ডানে টানো: ভিডিও আগাও-পেছাও
+            • বাম দিকে উপরে-নিচে টানো: আলো (brightness) কমাও-বাড়াও
+            • ডান দিকে উপরে-নিচে টানো: শব্দ (volume) কমাও-বাড়াও
+            • দুই আঙুলে চিমটি: জুম ইন / আউট
+            • HW লেখায় ট্যাপ: ডিকোডার বাছাই (HW / HW+ / SW)
+            • ⋮ বোতাম: Audio Track, Subtitle, Network Stream সহ সব অপশন
+            • '>' বোতাম: সব টুল দেখাও (Night Mode, Shuffle, Loop ইত্যাদি)
+            • তালা বোতাম: কন্ট্রোল লক করো; খুলতে উপরের ছোট তালায় ট্যাপ করো
+        """.trimIndent()
+        AlertDialog.Builder(this)
+            .setTitle("Help / সাহায্য")
+            .setMessage(message)
+            .setPositiveButton(R.string.ok, null)
+            .showTracked()
+    }
+
+    private fun showFaqDialog() {
+        val message = """
+            প্রশ্ন: Privacy-তে লুকানো ভিডিও কোথায় থাকে?
+            উত্তর: শুধু এই ফোনের ভেতরে। অন্য গ্যালারিতে দেখা যাবে না। Restore করলে আবার গ্যালারিতে ফিরবে। অ্যাপ Uninstall করলে Privacy-র ফাইল মুছে যাবে।
+
+            প্রশ্ন: পাসওয়ার্ড ভুলে গেলে কী হবে?
+            উত্তর: ফেরত পাওয়া যাবে না, কারণ অ্যাকাউন্ট শুধু এই ফোনেই থাকে, কোনো সার্ভারে নয়।
+
+            প্রশ্ন: Network Stream কী?
+            উত্তর: ইন্টারনেটের ভিডিও লিংক (URL) বসালে সেই ভিডিও এই প্লেয়ারেই চলবে।
+
+            প্রশ্ন: নতুন সংস্করণ কোথায় পাবো?
+            উত্তর: More → Check for updates চাপুন।
+        """.trimIndent()
+        AlertDialog.Builder(this)
+            .setTitle("FAQ / সাধারণ প্রশ্ন")
+            .setMessage(message)
+            .setPositiveButton(R.string.ok, null)
+            .showTracked()
+    }
+
+    /** More > Delete: real trash/delete for gallery files. */
+    private fun confirmDeleteCurrent() {
+        if (isStream) {
+            toast("স্ট্রিমের ফাইল মোছা যায় না / A stream has no file to delete")
+            return
+        }
+        val uri = currentMediaUri()
+        if (uri == null || uri.scheme == "file") {
+            toast(
+                "এই ফাইল এখান থেকে মোছা যাবে না। Privacy থেকে মুছুন।\n" +
+                    "Delete vault files from Privacy."
+            )
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_video_title)
+            .setMessage(
+                getString(R.string.delete_video_msg, binding.videoTitle.text)
+            )
+            .setPositiveButton(R.string.menu_delete) { _, _ ->
+                player?.pause()
+                trashCurrent(uri)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .showTracked()
+    }
+
+    private fun trashCurrent(uri: Uri) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pending = MediaStore.createTrashRequest(
+                    contentResolver, listOf(uri), true
+                )
+                trashLauncher.launch(
+                    IntentSenderRequest.Builder(pending.intentSender).build()
+                )
+            } else {
+                fileExecutor.execute {
+                    val deleted = try {
+                        contentResolver.delete(uri, null, null)
+                    } catch (e: Exception) {
+                        0
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        if (deleted > 0) {
+                            toast(getString(R.string.deleted_video))
+                            finish()
+                        } else {
+                            toast(getString(R.string.vault_failed))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            toast(getString(R.string.vault_failed))
+        }
+    }
+
+    /** More > Rename: real MediaStore rename (write request on API 30+). */
+    private fun showRenameCurrentDialog() {
+        if (isStream) {
+            toast("স্ট্রিমের নাম বদলানো যায় না / A stream cannot be renamed")
+            return
+        }
+        val uri = currentMediaUri()
+        if (uri == null || uri.scheme == "file") {
+            toast("এই ফাইলের নাম এখান থেকে বদলানো যাবে না / Cannot rename here")
+            return
+        }
+        val currentName = binding.videoTitle.text.toString()
+        val input = EditText(this).apply {
+            setText(currentName)
+            setSelection(
+                currentName.substringBeforeLast('.', currentName).length
+            )
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val newName = input.text.toString().trim()
+                if (newName.isNotEmpty() && newName != currentName) {
+                    renameCurrent(uri, newName)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .showTracked()
+    }
+
+    private fun renameCurrent(uri: Uri, newName: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pendingRename = uri to newName
+            try {
+                val pending = MediaStore.createWriteRequest(
+                    contentResolver, listOf(uri)
+                )
+                writeRequestLauncher.launch(
+                    IntentSenderRequest.Builder(pending.intentSender).build()
+                )
+            } catch (e: Exception) {
+                pendingRename = null
+                applyRename(uri, newName)
+            }
+        } else {
+            applyRename(uri, newName)
+        }
+    }
+
+    private fun applyRename(uri: Uri, newName: String) {
+        fileExecutor.execute {
+            val ok = try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                }
+                contentResolver.update(uri, values, null, null) > 0
+            } catch (e: Exception) {
+                false
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                toast(
+                    getString(
+                        if (ok) R.string.renamed else R.string.rename_failed
+                    )
+                )
+                if (ok) {
+                    val index = player?.currentMediaItemIndex ?: startIndex
+                    if (directTitles.isNotEmpty() &&
+                        index in directTitles.indices
+                    ) {
+                        directTitles[index] = newName
+                    }
+                    binding.videoTitle.text = newName
+                }
+            }
+        }
+    }
+
+    /**
+     * More > Lock: true Privacy move (VaultMoveController) when a
+     * Privacy account exists; otherwise open Privacy to create one.
+     */
+    private fun lockCurrentInPrivacy() {
+        if (isStream) {
+            toast("স্ট্রিম Privacy-তে লুকানো যায় না / A stream cannot be hidden")
+            return
+        }
+        val uri = currentMediaUri()
+        if (uri == null || uri.scheme == "file") {
+            toast("এটা আগেই Privacy-তে আছে / Already in Privacy")
+            return
+        }
+        if (!VaultAccountStore(this).hasAccount) {
+            toast(getString(R.string.lock_private_no_account))
+            startActivity(Intent(this, VaultActivity::class.java))
+            return
+        }
+        player?.pause()
+        val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+        vaultMover.start(listOf(uri), vaultDir)
     }
 
     private fun showDisplaySettings() {
@@ -2259,11 +2757,29 @@ class PlayerActivity : AppCompatActivity() {
             })
         })
         container.addView(panelSwitchRow(
+            getString(R.string.video_as_play),
+            prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)
+        ) { value ->
+            prefs.edit().putBoolean(KEY_VIDEO_AS_PLAY, value).apply()
+            toast(
+                if (value) "Tap video to play/pause"
+                else "Tap video to show/hide controls"
+            )
+        })
+        container.addView(panelSwitchRow(
+            getString(R.string.shortcuts),
+            prefs.getBoolean(KEY_SHORTCUTS, true)
+        ) { value ->
+            prefs.edit().putBoolean(KEY_SHORTCUTS, value).apply()
+            binding.toolScroll.visibility = if (value) View.VISIBLE else View.GONE
+        })
+        container.addView(panelSwitchRow(
             getString(R.string.tool_night_mode), nightMode
         ) { value ->
             nightMode = value
             prefs.edit().putBoolean(KEY_NIGHT, nightMode).apply()
             applyNightMode()
+            showCenterLabel(if (nightMode) "Night Mode" else "Normal Mode")
             refreshToolStates()
         })
         AlertDialog.Builder(this)
@@ -2296,7 +2812,8 @@ class PlayerActivity : AppCompatActivity() {
             .setSingleChoiceItems(
                 titles.toTypedArray(), p.currentMediaItemIndex
             ) { dialog, which ->
-                val savedMs = store.resumePosition(currentMediaKey(which))
+                val savedMs = if (isStream) 0L
+                    else store.resumePosition(currentMediaKey(which))
                 val resumeMs = SettingsLogic.effectiveResumeMs(
                     appSettings.resumeMode, savedMs
                 )
@@ -2395,6 +2912,20 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun shareCurrentMedia() {
+        if (isStream) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, streamUrl)
+            }
+            try {
+                startActivity(
+                    Intent.createChooser(intent, getString(R.string.menu_share))
+                )
+            } catch (e: Exception) {
+                toast("No app found to share with")
+            }
+            return
+        }
         val uri = currentMediaUri()
         if (uri == null || uri.scheme == "file") {
             toast("This file cannot be shared from here")
@@ -2486,8 +3017,8 @@ class PlayerActivity : AppCompatActivity() {
             • Lock button: lock controls and gestures
             • '>' button: expand all player tools
             • HW label: choose decoder
-            • Music icon: audio tracks
-            • Subtitle icon: subtitles
+            • ⋮ menu: Audio Track, Subtitle, Network Stream and more
+            • ⋮ → More: Delete, Rename, Lock (Privacy), Settings, Help
         """.trimIndent()
         AlertDialog.Builder(this)
             .setTitle(R.string.tutorial)
@@ -2835,8 +3366,61 @@ class PlayerActivity : AppCompatActivity() {
 
     // ----- Picture-in-Picture -----
 
-    private fun enterPip() {
+    private fun isPipAllowed(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE)
+                as AppOpsManager
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                android.os.Process.myUid(), packageName
+            ) == AppOpsManager.MODE_ALLOWED
+        } catch (e: Exception) {
+            true // if the check itself fails, let the system decide
+        }
+    }
+
+    private fun showPipPermissionDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Enable PIP Mode")
+            .setMessage(
+                "ছোট জানালায় (Picture-in-Picture) ভিডিও চালাতে " +
+                    "NS. Player-কে অনুমতি দিন।\n" +
+                    "Allow NS. Player to play video in a small " +
+                    "Picture-in-Picture window."
+            )
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("ALLOW") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(
+                            "android.settings.PICTURE_IN_PICTURE_SETTINGS",
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (e: Exception) {
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (e2: Exception) {
+                        toast("সেটিংস খোলা যায়নি / Could not open settings")
+                    }
+                }
+            }
+            .showTracked()
+    }
+
+    private fun enterPip(manual: Boolean = false) {
         if (!appSettings.pipEnabled) return
+        if (!isPipAllowed()) {
+            if (manual) showPipPermissionDialog()
+            return
+        }
         resetZoom() // PiP window always shows the full frame
         val ratio = if (videoWidth > 0 && videoHeight > 0) {
             Rational(videoWidth, videoHeight)
@@ -2941,6 +3525,7 @@ class PlayerActivity : AppCompatActivity() {
         }
         loudnessEnhancer = null
         binding.playerView.player = null
+        fileExecutor.shutdown()
         player?.release()
         player = null
         super.onDestroy()
@@ -2962,6 +3547,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLES = "extra_titles"
         const val EXTRA_SUBTITLE_URI = "extra_subtitle_uri"
         const val EXTRA_SUBTITLE_NAME = "extra_subtitle_name"
+        const val EXTRA_STREAM_URL = "stream_url"
+        const val EXTRA_STREAM_TITLE = "stream_title"
         const val MEDIA_VIDEO = "video"
         const val MEDIA_AUDIO = "audio"
 

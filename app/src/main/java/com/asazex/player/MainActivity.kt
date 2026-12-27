@@ -40,6 +40,8 @@ import com.asazex.player.data.PhotoRepository
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.PlaylistStore
 import com.asazex.player.data.VaultAccountStore
+import com.asazex.player.data.VaultMoveController
+import com.asazex.player.util.VaultLogic
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityMainBinding
 import com.asazex.player.model.AudioItem
@@ -52,6 +54,7 @@ import com.asazex.player.ui.FolderAdapter
 import com.asazex.player.ui.PhotoAdapter
 import com.asazex.player.ui.PhotoFolderAdapter
 import com.asazex.player.ui.VideoAdapter
+import com.asazex.player.ui.ViewSortDialog
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaFileOps
 import com.asazex.player.util.PhotoLogic
@@ -86,6 +89,10 @@ class MainActivity : AppCompatActivity() {
     private var photoFoldersDirty: Boolean = true
     private var query: String = ""
     private var sort: Sort = Sort.DATE
+    // v3.1 View/Sort state (persisted in AppSettings).
+    private var sortField: String = AppSettings.SORT_DATE
+    private var sortAscending: Boolean = false
+    private var viewMode: String = AppSettings.VIEW_FOLDERS
     private var gridMode: Boolean = false
     private var permissionGranted: Boolean = false
     private var loading: Boolean = false
@@ -185,6 +192,41 @@ class MainActivity : AppCompatActivity() {
             if (photosLoaded && photoPermissionGranted) loadPhotos()
         }
 
+    // v3.0 true Privacy move: verified copy, then original deleted.
+    private var vaultProgress: AlertDialog? = null
+    private val vaultDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            vaultMover.onConsentResult(result.resultCode == Activity.RESULT_OK)
+        }
+    private val vaultMover: VaultMoveController by lazy {
+        VaultMoveController(
+            activity = this,
+            executor = executor,
+            launchConsent = { sender ->
+                vaultProgress?.dismiss()
+                vaultProgress = null
+                vaultDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            onBusy = { busy ->
+                if (busy) {
+                    if (vaultProgress == null) {
+                        vaultProgress =
+                            showProgressDialog(getString(R.string.vault_moving))
+                    }
+                } else {
+                    vaultProgress?.dismiss()
+                    vaultProgress = null
+                }
+            },
+            onDone = {
+                if (permissionGranted) loadVideos()
+                if (photosLoaded && photoPermissionGranted) loadPhotos()
+            }
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -200,6 +242,11 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE)
         gridMode = prefs.getBoolean(KEY_GRID, false)
         sort = Sort.values().getOrElse(prefs.getInt(KEY_SORT, 0)) { Sort.DATE }
+        val appSettings = AppSettings(this)
+        sortField = appSettings.sortField
+        sortAscending = appSettings.sortAscending
+        viewMode = appSettings.viewMode
+        if (viewMode == AppSettings.VIEW_FILES) screen = Screen.ALL_VIDEOS
         videoAdapter.gridMode = gridMode
         applyAppSettings()
 
@@ -313,13 +360,16 @@ class MainActivity : AppCompatActivity() {
         binding.searchInput.setOnEditorActionListener { _, actionId, _ ->
             actionId == EditorInfo.IME_ACTION_SEARCH
         }
-        binding.toggleLayoutButton.setOnClickListener {
-            gridMode = !gridMode
-            getSharedPreferences(PREFS_UI, MODE_PRIVATE)
-                .edit().putBoolean(KEY_GRID, gridMode).apply()
-            render()
+        binding.toggleLayoutButton.setOnClickListener { showViewSortDialog() }
+        // v3.1: profile icon opens Profile; long-press keeps the old
+        // settings menu (sort / Settings / Playlists / Admin / About).
+        binding.settingsButton.setOnClickListener {
+            startActivity(Intent(this, ProfileActivity::class.java))
         }
-        binding.settingsButton.setOnClickListener { showSettingsMenu(it) }
+        binding.settingsButton.setOnLongClickListener {
+            showSettingsMenu(it)
+            true
+        }
     }
 
     private fun setupChips() {
@@ -329,9 +379,75 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
         }
         binding.chipShare.setOnClickListener { shareApp() }
-        binding.chipVideos.setOnClickListener {
-            selectedFolder = null
-            screen = Screen.ALL_VIDEOS
+        // v3.1: chip is now Video Playlist. All Videos stays reachable
+        // via View Mode > Files and the long-press profile menu.
+        binding.chipVideos.setOnClickListener { showPlaylists() }
+        binding.chipVideos.setOnLongClickListener {
+            openAllVideos()
+            true
+        }
+    }
+
+    private fun openAllVideos() {
+        selectedFolder = null
+        screen = Screen.ALL_VIDEOS
+        render()
+    }
+
+    /** v3.1 View / Sort dialog; Done persists and re-renders. */
+    private fun showViewSortDialog() {
+        val settings = AppSettings(this)
+        ViewSortDialog.show(
+            this,
+            ViewSortDialog.State(
+                viewMode = viewMode,
+                gridMode = gridMode,
+                sortField = sortField,
+                ascending = sortAscending,
+                showDuration = settings.showDuration,
+                showNewLabel = settings.showNewLabel,
+                showVideoInfo = settings.showVideoInfo,
+                showSrtBadge = settings.showSrtBadge,
+                showResumeBar = settings.showResumeBar
+            )
+        ) { state ->
+            viewMode = state.viewMode
+            gridMode = state.gridMode
+            sortField = state.sortField
+            sortAscending = state.ascending
+            settings.viewMode = state.viewMode
+            settings.gridMode = state.gridMode
+            settings.sortField = state.sortField
+            settings.sortAscending = state.ascending
+            settings.showDuration = state.showDuration
+            settings.showNewLabel = state.showNewLabel
+            settings.showVideoInfo = state.showVideoInfo
+            settings.showSrtBadge = state.showSrtBadge
+            settings.showResumeBar = state.showResumeBar
+            sort = when (sortField) {
+                AppSettings.SORT_TITLE -> Sort.NAME
+                AppSettings.SORT_SIZE -> Sort.SIZE
+                else -> Sort.DATE
+            }
+            foldersDirty = true
+            photoFoldersDirty = true
+            sortedAllCache = null
+            applyAppSettings()
+            when {
+                state.viewMode == AppSettings.VIEW_FILES &&
+                    (screen == Screen.FOLDERS || screen == Screen.ALL_VIDEOS) ->
+                    screen = Screen.ALL_VIDEOS
+                state.viewMode != AppSettings.VIEW_FILES &&
+                    screen == Screen.ALL_VIDEOS -> {
+                    selectedFolder = null
+                    screen = Screen.FOLDERS
+                }
+            }
+            selectedFolder?.let { current ->
+                selectedFolder = folders().firstOrNull {
+                    it.bucketId == current.bucketId
+                } ?: current
+            }
             render()
         }
     }
@@ -363,16 +479,41 @@ class MainActivity : AppCompatActivity() {
             SettingsLogic.THEME_BLUE ->
                 binding.root.setBackgroundColor(Color.parseColor("#0A1F44"))
             else -> binding.root.setBackgroundResource(
-                R.drawable.bg_home_gradient
+                R.drawable.bg_home_gradient_v32
             )
         }
         folderAdapter.newBadgeDays = settings.newBadgeDays
+        videoAdapter.newBadgeDays = settings.newBadgeDays
+        videoAdapter.showDuration = settings.showDuration
+        videoAdapter.showNewLabel = settings.showNewLabel
+        videoAdapter.showInfo = settings.showVideoInfo
+        videoAdapter.showSrtBadge = settings.showSrtBadge
+        videoAdapter.showResumeBar = settings.showResumeBar
+        updateFolderHighlight()
         if (lastHiddenFolders != settings.hiddenFolders) {
             lastHiddenFolders = settings.hiddenFolders
             foldersDirty = true
         }
         gridMode = settings.gridMode
         videoAdapter.gridMode = gridMode
+        // Pick up View/Sort changes (incl. Settings reset) on resume.
+        if (sortField != settings.sortField ||
+            sortAscending != settings.sortAscending ||
+            viewMode != settings.viewMode
+        ) {
+            sortField = settings.sortField
+            sortAscending = settings.sortAscending
+            viewMode = settings.viewMode
+            foldersDirty = true
+            sortedAllCache = null
+        }
+    }
+
+    /** Last-played folder name in cyan (reference home). */
+    private fun updateFolderHighlight() {
+        val recentId = playbackStore.getRecentIds().firstOrNull()
+        folderAdapter.highlightBucketId =
+            allVideos.firstOrNull { it.id == recentId }?.bucketId
     }
 
     private fun confirmHideFolder(folder: VideoFolder) {
@@ -406,6 +547,10 @@ class MainActivity : AppCompatActivity() {
             AppSettings(this).quitButton
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.menu_all_videos -> {
+                    openAllVideos()
+                    true
+                }
                 R.id.sort_date, R.id.sort_name, R.id.sort_size -> {
                     foldersDirty = true
                     photoFoldersDirty = true
@@ -416,6 +561,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     getSharedPreferences(PREFS_UI, MODE_PRIVATE)
                         .edit().putInt(KEY_SORT, sort.ordinal).apply()
+                    sortField = when (sort) {
+                        Sort.NAME -> AppSettings.SORT_TITLE
+                        Sort.SIZE -> AppSettings.SORT_SIZE
+                        Sort.DATE -> AppSettings.SORT_DATE
+                    }
+                    sortAscending = sort == Sort.NAME
+                    AppSettings(this).also {
+                        it.sortField = sortField
+                        it.sortAscending = sortAscending
+                    }
+                    sortedAllCache = null
                     // Refresh the open folder so its list uses the new sort
                     selectedFolder?.let { current ->
                         selectedFolder = folders().firstOrNull {
@@ -597,39 +753,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             return
         }
-        val progress = showProgressDialog(getString(R.string.menu_lock_private))
-        executor.execute {
-            var ok = false
-            try {
-                val vaultDir = File(filesDir, "vault").apply { mkdirs() }
-                val safe = video.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
-                contentResolver.openInputStream(video.uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                ok = dest.length() > 0
-                if (!ok) dest.delete()
-            } catch (e: Exception) {
-                ok = false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                progress.dismiss()
-                if (ok) {
-                    Toast.makeText(this, R.string.lock_private_done, Toast.LENGTH_SHORT).show()
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.vault_remove_originals_title)
-                        .setMessage(R.string.vault_remove_originals_msg)
-                        .setPositiveButton(R.string.vault_remove) { _, _ ->
-                            trashVideos(listOf(video.uri))
-                        }
-                        .setNegativeButton(R.string.vault_keep, null)
-                        .show()
-                } else {
-                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        // v3.0: MOVE into Privacy — the original is deleted from the
+        // gallery after a verified copy, or the copy is rolled back.
+        val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+        vaultMover.start(listOf(video.uri), vaultDir)
     }
 
     private fun convertToMp3(video: VideoItem) {
@@ -976,40 +1103,8 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             return
         }
-        val progress = showProgressDialog(getString(R.string.menu_lock_private))
-        executor.execute {
-            var ok = false
-            try {
-                val vaultDir = File(filesDir, "vault").apply { mkdirs() }
-                val safe = photo.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
-                contentResolver.openInputStream(photo.uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                ok = dest.length() > 0
-                if (!ok) dest.delete()
-            } catch (e: Exception) {
-                ok = false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                progress.dismiss()
-                if (ok) {
-                    Toast.makeText(this, R.string.photo_lock_done, Toast.LENGTH_SHORT).show()
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.vault_remove_originals_title)
-                        .setMessage(R.string.vault_remove_originals_msg)
-                        .setPositiveButton(R.string.vault_remove) { _, _ ->
-                            pendingTrashIsPhoto = true
-                            trashVideos(listOf(photo.uri))
-                        }
-                        .setNegativeButton(R.string.vault_keep, null)
-                        .show()
-                } else {
-                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+        vaultMover.start(listOf(photo.uri), vaultDir)
     }
 
     private fun showPhotoProperties(photo: PhotoItem) {
@@ -1203,6 +1298,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 allVideos = videos
+                updateFolderHighlight()
                 sortedAllCache = null
                 foldersDirty = true
                 loading = false
@@ -1301,19 +1397,38 @@ class MainActivity : AppCompatActivity() {
 
     private fun folders(): List<VideoFolder> {
         if (foldersDirty) {
-            cachedFolders = SettingsLogic.filterHiddenFolders(
-                allVideos.groupBy { it.bucketId }
-                    .map { (bucketId, videos) ->
-                        VideoFolder(
-                            bucketId, videos.first().bucketName, sorted(videos)
-                        )
-                    }
-                    .sortedBy { it.name.lowercase() },
-                AppSettings(this).hiddenFolders
-            ) { it.name }
+            val grouped = allVideos.groupBy { it.bucketId }
+                .map { (bucketId, videos) ->
+                    VideoFolder(
+                        bucketId, videos.first().bucketName, sorted(videos)
+                    )
+                }
+            // v3.1: All folders also shows hidden folders.
+            val visible = if (viewMode == AppSettings.VIEW_ALL_FOLDERS) {
+                grouped
+            } else {
+                SettingsLogic.filterHiddenFolders(
+                    grouped, AppSettings(this).hiddenFolders
+                ) { it.name }
+            }
+            cachedFolders = sortedFolders(visible)
             foldersDirty = false
         }
         return cachedFolders
+    }
+
+    /**
+     * Folder order stays alphabetical like the reference (even when
+     * files sort by date); Title/Path/Type direction also flips folders.
+     * Videos inside each folder follow the full View/Sort choice.
+     */
+    private fun sortedFolders(folders: List<VideoFolder>): List<VideoFolder> {
+        val byName = compareBy<VideoFolder> { it.name.lowercase() }
+        val flip = !sortAscending && sortField in listOf(
+            AppSettings.SORT_TITLE, AppSettings.SORT_PATH, AppSettings.SORT_TYPE
+        )
+        return if (flip) folders.sortedWith(byName.reversed())
+        else folders.sortedWith(byName)
     }
 
     /** Only swap LayoutManager/adapter when the screen shape actually changes. */
@@ -1326,27 +1441,99 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var sortedAllCache: List<VideoItem>? = null
-    private var sortedAllCacheSort: Sort? = null
+    private var sortedAllCacheKey: String? = null
 
     private fun sortedAll(): List<VideoItem> {
+        val key = "$sortField|$sortAscending"
         val cached = sortedAllCache
-        if (cached != null && sortedAllCacheSort == sort) return cached
+        if (cached != null && sortedAllCacheKey == key) return cached
         val result = sorted(allVideos)
         sortedAllCache = result
-        sortedAllCacheSort = sort
+        sortedAllCacheKey = key
         return result
     }
 
-    private fun sorted(videos: List<VideoItem>): List<VideoItem> = when (sort) {
-        Sort.DATE -> videos.sortedByDescending { it.dateModifiedSec }
-        Sort.NAME -> videos.sortedBy { it.title.lowercase() }
-        Sort.SIZE -> videos.sortedByDescending { it.sizeBytes }
+    /**
+     * v3.1 real sorting for every View/Sort field. Frame rate is not in
+     * MediaStore, so it maps to resolution (told in the dialog).
+     * Played time uses the recent-play order (no timestamps stored);
+     * Status = new & unplayed first, then unplayed, then played.
+     */
+    private fun sorted(videos: List<VideoItem>): List<VideoItem> {
+        val recentIndex: Map<Long, Int> =
+            if (sortField == AppSettings.SORT_PLAYED ||
+                sortField == AppSettings.SORT_STATUS
+            ) {
+                playbackStore.getRecentIds()
+                    .withIndex().associate { (i, id) -> id to i }
+            } else {
+                emptyMap()
+            }
+        val newDays = AppSettings(this).newBadgeDays
+        val playedIds: Set<Long> =
+            if (sortField == AppSettings.SORT_STATUS) {
+                videos.filter {
+                    it.id in recentIndex ||
+                        playbackStore.resumePosition(it.id) > 0L
+                }.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+        fun statusRank(video: VideoItem): Int {
+            val played = video.id in playedIds
+            return when {
+                !played && video.isNewWithinDays(newDays) -> 0
+                !played -> 1
+                else -> 2
+            }
+        }
+        if (sortField == AppSettings.SORT_PLAYED) {
+            val played = videos.filter { it.id in recentIndex }
+                .sortedBy { recentIndex[it.id] }
+            val unplayed = videos.filter { it.id !in recentIndex }
+                .sortedByDescending { it.dateModifiedSec }
+            // Newest = most recently played first; unplayed always last.
+            return (if (sortAscending) played.reversed() else played) + unplayed
+        }
+        val comparator: Comparator<VideoItem> = when (sortField) {
+            AppSettings.SORT_TITLE -> compareBy { it.title.lowercase() }
+            AppSettings.SORT_LENGTH -> compareBy { it.durationMs }
+            AppSettings.SORT_SIZE -> compareBy { it.sizeBytes }
+            AppSettings.SORT_RESOLUTION, AppSettings.SORT_FRAMERATE ->
+                compareBy { it.width.toLong() * it.height }
+            AppSettings.SORT_PATH -> compareBy {
+                it.relativePath.lowercase() + it.title.lowercase()
+            }
+            AppSettings.SORT_TYPE ->
+                compareBy<VideoItem> { it.extension.ifEmpty { it.mimeType } }
+                    .thenBy { it.title.lowercase() }
+            AppSettings.SORT_PLAYED ->
+                // Smaller recent index = played more recently; unplayed last
+                // when newest-first (descending on negative index).
+                compareBy { -(recentIndex[it.id] ?: Int.MAX_VALUE) }
+            AppSettings.SORT_STATUS ->
+                // Negated so Newest-first puts new & unplayed on top.
+                compareBy<VideoItem> { -statusRank(it) }
+                    .thenBy { it.dateModifiedSec }
+            else -> compareBy { it.dateModifiedSec }
+        }
+        val withTieBreak = comparator
+            .thenByDescending { it.dateModifiedSec }
+            .thenBy { it.title.lowercase() }
+        return if (sortAscending) videos.sortedWith(withTieBreak)
+        else videos.sortedWith(withTieBreak.reversed())
     }
 
-    private fun sortedAudio(audio: List<AudioItem>): List<AudioItem> = when (sort) {
-        Sort.DATE -> audio.sortedByDescending { it.dateModifiedSec }
-        Sort.NAME -> audio.sortedBy { it.title.lowercase() }
-        Sort.SIZE -> audio.sortedByDescending { it.sizeBytes }
+    private fun sortedAudio(audio: List<AudioItem>): List<AudioItem> {
+        val comparator: Comparator<AudioItem> = when (sortField) {
+            AppSettings.SORT_TITLE, AppSettings.SORT_PATH,
+            AppSettings.SORT_TYPE -> compareBy { it.title.lowercase() }
+            AppSettings.SORT_LENGTH -> compareBy { it.durationMs }
+            AppSettings.SORT_SIZE -> compareBy { it.sizeBytes }
+            else -> compareBy { it.dateModifiedSec }
+        }
+        return if (sortAscending) audio.sortedWith(comparator)
+        else audio.sortedWith(comparator.reversed())
     }
 
     private fun filtered(videos: List<VideoItem>): List<VideoItem> =
@@ -1356,10 +1543,11 @@ class MainActivity : AppCompatActivity() {
     // ----- Rendering -----
 
     private fun render() {
-        binding.toggleLayoutButton.setImageResource(
-            if (gridMode) R.drawable.ic_list else R.drawable.ic_view_toggle
-        )
-        val isHome = screen == Screen.FOLDERS
+        binding.toggleLayoutButton.setImageResource(R.drawable.ic_view_toggle)
+        // Files view mode makes All Videos the home screen (chips stay).
+        val isHome = screen == Screen.FOLDERS ||
+            (screen == Screen.ALL_VIDEOS &&
+                viewMode == AppSettings.VIEW_FILES)
         binding.chipsScroll.visibility = if (isHome) View.VISIBLE else View.GONE
         binding.backButton.visibility = if (isHome) View.GONE else View.VISIBLE
         binding.screenTitle.text = when (screen) {

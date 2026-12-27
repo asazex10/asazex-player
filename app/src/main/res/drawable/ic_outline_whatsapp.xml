@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v3.1 original outline icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M12,20a8,8 0,1 1,3.2 -1.4L20,20l-1.6,-4.4A8,8 0,0 1,12 20z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M9,8.5c0,3.5 3,6.5 6.5,6.5l1,-1.8 -2.3,-1 -1,0.8a5.4,5.4 0,0 1,-1.9 -1.9l0.8,-1 -1,-2.3z"/>
+</vector>

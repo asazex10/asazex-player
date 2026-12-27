@@ -21,18 +21,35 @@
             app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.NSPlayer.Rounded8" />
 
         <TextView
-            android:id="@+id/duration"
+            android:id="@+id/newLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="bottom|end"
+            android:layout_gravity="top|start"
             android:layout_margin="4dp"
-            android:background="@drawable/bg_duration"
+            android:background="@drawable/bg_new_pink"
             android:paddingStart="5dp"
             android:paddingTop="1dp"
             android:paddingEnd="5dp"
             android:paddingBottom="1dp"
+            android:text="NEW"
             android:textColor="@color/white"
-            android:textSize="11sp" />
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/duration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="3dp"
+            android:background="@drawable/bg_duration"
+            android:paddingStart="6dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="1dp"
+            android:textColor="@color/white"
+            android:textSize="12sp" />
 
         <ProgressBar
             android:id="@+id/resumeProgress"
@@ -52,8 +69,8 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:textColor="@color/text_primary"
-        android:textSize="13sp" />
+        android:textColor="@color/video_title_cyan"
+        android:textSize="14sp" />
 
     <TextView
         android:id="@+id/srtBadge"

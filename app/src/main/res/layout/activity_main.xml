@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_home_gradient">
+    android:background="@drawable/bg_home_gradient_v32">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -37,7 +37,7 @@
                 android:maxLines="1"
                 android:text="@string/tab_folders"
                 android:textColor="@color/text_primary"
-                android:textSize="24sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
 
             <ImageButton
@@ -61,8 +61,8 @@
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/settings"
-                android:src="@drawable/ic_person_settings" />
+                android:contentDescription="@string/profile"
+                android:src="@drawable/ic_profile_gear" />
         </LinearLayout>
 
         <LinearLayout
@@ -111,38 +111,23 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingTop="6dp"
+                android:paddingStart="16dp"
+                android:paddingTop="8dp"
                 android:paddingEnd="6dp"
-                android:paddingBottom="12dp">
+                android:paddingBottom="14dp">
 
             <TextView
                 android:id="@+id/chipMusic"
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
                 android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_chip_music"
-                android:drawablePadding="7dp"
+                android:background="@drawable/bg_home_chip"
+                android:drawableStart="@drawable/ic_home_music"
+                android:drawablePadding="8dp"
                 android:gravity="center"
-                android:paddingStart="15dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp"
                 android:text="@string/chip_music"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-            <TextView
-                android:id="@+id/chipPhotos"
-                android:layout_width="wrap_content"
-                android:layout_height="42dp"
-                android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_chip_photo"
-                android:drawablePadding="7dp"
-                android:gravity="center"
-                android:paddingStart="15dp"
-                android:paddingEnd="16dp"
-                android:text="@string/chip_photos"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -151,12 +136,12 @@
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
                 android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_chip_privacy"
-                android:drawablePadding="7dp"
+                android:background="@drawable/bg_home_chip"
+                android:drawableStart="@drawable/ic_home_privacy"
+                android:drawablePadding="8dp"
                 android:gravity="center"
-                android:paddingStart="15dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp"
                 android:text="@string/chip_privacy"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
@@ -166,12 +151,12 @@
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
                 android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_chip_share"
-                android:drawablePadding="7dp"
+                android:background="@drawable/bg_home_chip"
+                android:drawableStart="@drawable/ic_home_share"
+                android:drawablePadding="8dp"
                 android:gravity="center"
-                android:paddingStart="15dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp"
                 android:text="@string/chip_share"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
@@ -181,13 +166,28 @@
                 android:layout_width="wrap_content"
                 android:layout_height="42dp"
                 android:layout_marginEnd="10dp"
-                android:background="@drawable/bg_chip"
-                android:drawableStart="@drawable/ic_chip_video"
-                android:drawablePadding="7dp"
+                android:background="@drawable/bg_home_chip"
+                android:drawableStart="@drawable/ic_home_playlist"
+                android:drawablePadding="8dp"
                 android:gravity="center"
-                android:paddingStart="15dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp"
                 android:text="@string/chip_videos"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/chipPhotos"
+                android:layout_width="wrap_content"
+                android:layout_height="42dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_home_chip"
+                android:drawableStart="@drawable/ic_home_photos"
+                android:drawablePadding="8dp"
+                android:gravity="center"
+                android:paddingStart="16dp"
+                android:paddingEnd="18dp"
+                android:text="@string/chip_photos"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -250,8 +250,9 @@
         android:layout_margin="18dp"
         android:contentDescription="@string/resume_play"
         android:src="@drawable/ic_play"
-        app:backgroundTint="@color/accent_blue"
-        app:fabCustomSize="64dp"
+        app:backgroundTint="@color/fab_blue"
+        app:fabCustomSize="60dp"
+        app:maxImageSize="30dp"
         app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.NSPlayer.Circle"
         app:fabSize="normal"
         app:tint="@color/white" />

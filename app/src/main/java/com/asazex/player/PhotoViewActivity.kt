@@ -24,6 +24,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.asazex.player.data.PhotoRepository
 import com.asazex.player.data.VaultAccountStore
+import com.asazex.player.data.VaultMoveController
+import com.asazex.player.util.VaultLogic
 import com.asazex.player.databinding.ActivityPhotoBinding
 import com.asazex.player.model.PhotoItem
 import com.asazex.player.util.FormatUtils
@@ -64,6 +66,29 @@ class PhotoViewActivity : AppCompatActivity() {
                 removeCurrentPhoto()
             }
         }
+
+    // v3.0 true Privacy move: verified copy, then original deleted.
+    private val vaultDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            vaultMover.onConsentResult(result.resultCode == Activity.RESULT_OK)
+        }
+    private val vaultMover: VaultMoveController by lazy {
+        VaultMoveController(
+            activity = this,
+            executor = executor,
+            launchConsent = { sender ->
+                vaultDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            onDone = { result ->
+                if (result == VaultLogic.MoveResult.HIDDEN) {
+                    photosChanged = true
+                    removeCurrentPhoto()
+                }
+            }
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -432,37 +457,8 @@ class PhotoViewActivity : AppCompatActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             return
         }
-        executor.execute {
-            var ok = false
-            try {
-                val vaultDir = File(filesDir, "vault").apply { mkdirs() }
-                val safe = photo.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                val dest = File(vaultDir, "${System.currentTimeMillis()}_$safe")
-                contentResolver.openInputStream(photo.uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                }
-                ok = dest.length() > 0
-                if (!ok) dest.delete()
-            } catch (e: Exception) {
-                ok = false
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                if (ok) {
-                    Toast.makeText(this, R.string.photo_lock_done, Toast.LENGTH_SHORT).show()
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.vault_remove_originals_title)
-                        .setMessage(R.string.vault_remove_originals_msg)
-                        .setPositiveButton(R.string.vault_remove) { _, _ ->
-                            trashPhoto(photo)
-                        }
-                        .setNegativeButton(R.string.vault_keep, null)
-                        .show()
-                } else {
-                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+        vaultMover.start(listOf(photo.uri), vaultDir)
     }
 
     private fun setWallpaper(photo: PhotoItem) {

@@ -6,10 +6,17 @@
     <color name="surface_chip">#1E2A3A</color>
     <color name="folder_grey">#3A4453</color>
     <color name="folder_grey_dark">#2B333D</color>
-    <color name="accent_blue">#2B7FFF</color>
+    <color name="accent_blue">#2B8FFF</color>
+    <color name="fab_blue">#2F9BFF</color>
     <color name="badge_red">#FF2E4D</color>
     <color name="srt_green">#1DB954</color>
     <color name="title_new_blue">#55A7FF</color>
+    <!-- v3.2 screenshot match -->
+    <color name="video_title_cyan">#4FC3F7</color>
+    <color name="folder_highlight_cyan">#4FC3F7</color>
+    <color name="profile_card">#12202F</color>
+    <color name="dialog_panel">#2E4258</color>
+    <color name="dialog_selected_blue">#2B8FFF</color>
     <color name="divider_dark">#1C2A3A</color>
     <color name="primary_teal">#14B8A6</color>
     <color name="primary_teal_dark">#0F766E</color>

@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
@@ -16,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.asazex.player.data.AppSettings
+import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.util.SettingsLogic
 
 /**
@@ -27,6 +29,11 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var settings: AppSettings
     private lateinit var content: LinearLayout
+
+    /** v3.1: null = top-level list, otherwise the open section key. */
+    private var currentSection: String? = null
+
+    private val isBengali: Boolean get() = settings.appLanguage == "bn"
 
     private val exportLauncher =
         registerForActivityResult(
@@ -76,9 +83,31 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         settings = AppSettings(this)
         content = findViewById(R.id.settingsContent)
-        findViewById<View>(R.id.settingsBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.settingsBack).setOnClickListener { goBack() }
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = goBack()
+            }
+        )
         applyThemeBackground()
         buildContent()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresh row states (e.g. Private Folder PIN set/removed in the
+        // vault) when coming back; the open section is kept.
+        if (::content.isInitialized) buildContent()
+    }
+
+    private fun goBack() {
+        if (currentSection != null) {
+            currentSection = null
+            buildContent()
+        } else {
+            finish()
+        }
     }
 
     private fun applyThemeBackground() {
@@ -94,12 +123,145 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun buildContent() {
         content.removeAllViews()
-        listSection()
-        playerSection()
-        decoderSection()
-        audioSection()
-        subtitleSection()
-        generalSection()
+        findViewById<TextView>(R.id.settingsTitle).text =
+            if (isBengali) "সেটিংস" else "Settings"
+        when (currentSection) {
+            null -> topLevel()
+            "list" -> listSection()
+            "player" -> playerSection()
+            "decoder" -> decoderSection()
+            "audio" -> audioSection()
+            "subtitle" -> subtitleSection()
+            "general" -> generalSection()
+            "development" -> developmentSection()
+            "language" -> languageSection()
+        }
+    }
+
+    /** v3.1 top-level icon rows; tapping opens that section's page. */
+    private fun topLevel() {
+        topRow(
+            R.drawable.ic_outline_list, "List", "তালিকা", "list"
+        )
+        topRow(
+            R.drawable.ic_outline_player, "Player", "ভিডিও চালানো", "player"
+        )
+        topRow(
+            R.drawable.ic_outline_decoder, "Decoder",
+            "ভিডিও চালানোর ইঞ্জিন", "decoder"
+        )
+        topRow(R.drawable.ic_outline_audio, "Audio", "শব্দ", "audio")
+        topRow(
+            R.drawable.ic_outline_subtitle, "Subtitle", "লেখা", "subtitle"
+        )
+        topRow(
+            R.drawable.ic_outline_general, "General", "সাধারণ", "general"
+        )
+        topRow(
+            R.drawable.ic_outline_code, "Development", "ডেভেলপমেন্ট",
+            "development"
+        )
+        topRow(
+            R.drawable.ic_outline_language, "App Language",
+            "অ্যাপের ভাষা", "language",
+            value = if (isBengali) "বাংলা" else "English"
+        )
+    }
+
+    private fun topRow(
+        iconRes: Int, title: String, subtitle: String, section: String,
+        value: String? = null
+    ) {
+        val row = rowShell()
+        row.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                marginEnd = dp(18)
+            }
+        })
+        rowTexts(row, title, subtitle, value)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        })
+        row.setOnClickListener {
+            currentSection = section
+            buildContent()
+        }
+    }
+
+    private fun developmentSection() {
+        sectionHeader("Development", "ডেভেলপমেন্ট")
+        val info = try {
+            packageManager.getPackageInfo(packageName, 0)
+        } catch (e: Exception) {
+            null
+        }
+        val versionCode = if (info == null) {
+            "?"
+        } else if (android.os.Build.VERSION.SDK_INT >=
+            android.os.Build.VERSION_CODES.P
+        ) {
+            info.longVersionCode.toString()
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toString()
+        }
+        actionRow(
+            "Version",
+            "NS. Player v" + (info?.versionName ?: "?") +
+                " (code " + versionCode + ")"
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("NS. Player")
+                .setMessage(
+                    "Version: " + (info?.versionName ?: "?") +
+                        "\nVersion code: " + versionCode +
+                        "\nPackage: " + packageName
+                )
+                .setPositiveButton(R.string.ok, null)
+                .show()
+        }
+        actionRow(
+            "Reset settings",
+            "সব সেটিংস আগের মতো করে দেবে (Privacy আর অ্যাডমিন থাকবে)"
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("Reset settings")
+                .setMessage(
+                    "সব সেটিংস মুছে আগের (ডিফল্ট) অবস্থায় ফিরে যাবে। " +
+                        "Privacy ফোল্ডারের ফাইল, পাসওয়ার্ড, অ্যাডমিন আর " +
+                        "প্লেলিস্ট মুছবে না।"
+                )
+                .setPositiveButton("Reset") { _, _ ->
+                    settings.resetSettings()
+                    applyThemeBackground()
+                    buildContent()
+                    Toast.makeText(
+                        this, "সেটিংস রিসেট হয়েছে", Toast.LENGTH_LONG
+                    ).show()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun languageSection() {
+        sectionHeader("App Language", "অ্যাপের ভাষা")
+        choiceRow(
+            "বাংলা (Bengali)", "সেটিংসের শিরোনাম বাংলায় দেখাবে",
+            if (isBengali) "✓" else ""
+        ) {
+            settings.appLanguage = "bn"
+            buildContent()
+        }
+        choiceRow(
+            "English", "Settings headers in English",
+            if (isBengali) "" else "✓"
+        ) {
+            settings.appLanguage = "en"
+            buildContent()
+        }
     }
 
     // ----- Sections -----
@@ -365,6 +527,26 @@ class SettingsActivity : AppCompatActivity() {
         actionRow("Import settings", "সেভ করা সেটিংস ফাইল থেকে নাও") {
             importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
         }
+        // v3.2 Private Folder PIN: state only here; setting/changing/
+        // removing happens in the vault after unlocking (PIN or password),
+        // so nobody can change the PIN from Settings alone.
+        val vaultAccount = VaultAccountStore(this)
+        actionRow(
+            "Private Folder PIN",
+            when {
+                !vaultAccount.hasAccount ->
+                    "আগে Privacy অ্যাকাউন্ট খুলো, তারপর PIN সেট করা যাবে"
+                vaultAccount.hasPin ->
+                    "PIN সেট করা আছে — বদলাতে বা মুছতে চাপ দাও"
+                else ->
+                    "PIN সেট করা নেই — ৪ সংখ্যার PIN সেট করতে চাপ দাও"
+            }
+        ) {
+            startActivity(
+                Intent(this, VaultActivity::class.java)
+                    .putExtra(VaultActivity.EXTRA_MANAGE_PIN, true)
+            )
+        }
         actionRow("Admin Panel", "তোমার ফোনগুলোর অ্যাডমিন প্যানেল") {
             startActivity(Intent(this, AdminActivity::class.java))
         }
@@ -395,7 +577,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun sectionHeader(title: String, subtitle: String) {
         val header = TextView(this).apply {
-            text = "$title  •  $subtitle"
+            text = if (isBengali) subtitle else title
             setTextColor(Color.parseColor("#55A7FF"))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -430,13 +612,14 @@ class SettingsActivity : AppCompatActivity() {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
             )
         }
+        // App Language: Bengali puts the Bengali line first.
         texts.addView(TextView(this).apply {
-            text = title
+            text = if (isBengali) subtitle else title
             setTextColor(Color.parseColor("#F5F8FB"))
             textSize = 16f
         })
         texts.addView(TextView(this).apply {
-            text = subtitle
+            text = if (isBengali) title else subtitle
             setTextColor(Color.parseColor("#93A1B0"))
             textSize = 13f
         })

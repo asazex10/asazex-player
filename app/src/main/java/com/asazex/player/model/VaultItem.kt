@@ -5,7 +5,10 @@ import java.io.File
 data class VaultItem(
     val file: File,
     val displayName: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val isImage: Boolean = false,
+    val isAudio: Boolean = false,
+    val mimeType: String = ""
 )
 
 /** A user-created folder inside the Privacy Vault (v2.3). */

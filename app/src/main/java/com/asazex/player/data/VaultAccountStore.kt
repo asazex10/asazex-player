@@ -1,6 +1,7 @@
 package com.asazex.player.data
 
 import android.content.Context
+import com.asazex.player.util.PinLogic
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -9,6 +10,12 @@ import java.security.SecureRandom
  * the Gmail address is only a username stored on this phone, and the password
  * is stored as a salted SHA-256 hash (never in plain text) in private
  * SharedPreferences. The account cannot be recovered if the password is lost.
+ *
+ * v3.2: an OPTIONAL 4-digit Private Folder PIN can be set as a quicker way
+ * in. It is stored the same way — its own salt + salted SHA-256 hash, never
+ * plain text — in this same private prefs file, so it is never part of the
+ * settings export (SettingsLogic whitelist) and never part of the Admin
+ * Sync payload. The password always still works ("Forgot PIN?" fallback).
  */
 class VaultAccountStore(context: Context) {
 
@@ -23,7 +30,42 @@ class VaultAccountStore(context: Context) {
             .putString(KEY_EMAIL, email.trim().lowercase())
             .putString(KEY_SALT, salt.toHex())
             .putString(KEY_HASH, hash(salt, password))
+            // A fresh account never inherits a PIN from an older one.
+            .remove(KEY_PIN_SALT)
+            .remove(KEY_PIN_HASH)
             .apply()
+    }
+
+    // ----- Optional 4-digit PIN (v3.2) -----
+
+    val hasPin: Boolean
+        get() = hasAccount && prefs.contains(KEY_PIN_HASH)
+
+    /**
+     * Set/replace the PIN. Callers must already be authenticated (inside
+     * the unlocked vault, or after confirming the current PIN/password).
+     * Returns false without storing anything if the format is invalid.
+     */
+    fun setPin(pin: String): Boolean {
+        if (!hasAccount || !PinLogic.isValidPin(pin)) return false
+        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        prefs.edit()
+            .putString(KEY_PIN_SALT, salt.toHex())
+            .putString(KEY_PIN_HASH, PinLogic.hashPin(salt, pin))
+            .apply()
+        return true
+    }
+
+    fun verifyPin(pin: String): Boolean =
+        PinLogic.verifyPin(
+            prefs.getString(KEY_PIN_SALT, null),
+            prefs.getString(KEY_PIN_HASH, null),
+            pin
+        )
+
+    /** Remove the PIN; the password screen becomes the entry again. */
+    fun clearPin() {
+        prefs.edit().remove(KEY_PIN_SALT).remove(KEY_PIN_HASH).apply()
     }
 
     /**
@@ -64,5 +106,7 @@ class VaultAccountStore(context: Context) {
         private const val KEY_EMAIL = "email"
         private const val KEY_SALT = "salt"
         private const val KEY_HASH = "hash"
+        private const val KEY_PIN_SALT = "pin_salt"
+        private const val KEY_PIN_HASH = "pin_hash"
     }
 }

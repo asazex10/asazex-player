@@ -26,6 +26,36 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.2** — Screenshot-matched design (original icons, Share not MXShare):
+  home chips Music / Privacy / Share / Video Playlist / Photos, slate
+  View/Sort dialog, cyan video titles, profile cards; Private Folder
+  optional 4-digit PIN unlock (salted hash, password fallback).
+
+- **v3.1** — Interface aligned to the owner's reference video (original
+  design/icons, Share not MXShare): home chips Music / Photos / Privacy /
+  Share / Video Playlist, flat grey folder rows with red new badges and
+  cyan last-played folder, pink NEW labels in video lists, View/Sort
+  dialog (view mode, layout, 10 sort modes, oldest/newest, fields,
+  advanced), profile page (File Transfer, Private Folder, Video
+  Playlists, Network Stream URL playback, Media Manager, WhatsApp
+  Status Saver, App Theme, Settings, Legal, Help; Local Network and
+  Cloud Drive show an honest not-available message), Settings reorganised
+  into List / Player / Decoder / Audio / Subtitle / General /
+  Development / App Language pages, player top bar (back, title, HW,
+  3-dot), collapsed/expanded labelled tool row, 3-dot icon grid with
+  More page (Tools/Delete/Rename/Lock/Settings/Help/FAQ/updates/bug
+  report/about), decoder radio dialog, lock showing only a small lock
+  icon, big centre resize/zoom labels, PiP permission dialog.
+
+- **v3.0** — Privacy Vault is now a true move: hiding a photo, video or
+  any file copies it into the vault, verifies the copy (size + SHA-256),
+  then deletes the original from MediaStore (permanent delete with the
+  system consent dialog on Android 11+), so no other gallery or player
+  can see it. Declining deletion rolls the vault copy back and says so
+  in Bengali; keeping the original is an explicit copy choice. Restore
+  writes the file back (original folder when possible) and verifies it
+  before removing the vault copy. The vault picker accepts any file type.
+
 - **v2.9** — Settings screen (gear/profile menu → Settings), structured
   like MX Player's with NS. Player's own design; nothing existing changed
   and every default is the old behaviour. Sections: List (floating Play
@@ -172,6 +202,15 @@ Free to use and modify for personal projects. Add your preferred open-source
 license file if you redistribute it.
 
 ## Changelog
+
+- **v3.0** — Privacy Vault is now a true move: hiding a photo, video or
+  any file copies it into the vault, verifies the copy (size + SHA-256),
+  then deletes the original from MediaStore (permanent delete with the
+  system consent dialog on Android 11+), so no other gallery or player
+  can see it. Declining deletion rolls the vault copy back and says so
+  in Bengali; keeping the original is an explicit copy choice. Restore
+  writes the file back (original folder when possible) and verifies it
+  before removing the vault copy. The vault picker accepts any file type.
 
 ### v2.0
 - Seek no longer stalls after a small drag: seeks land on the closest

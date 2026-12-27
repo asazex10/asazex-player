@@ -120,8 +120,187 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp"
                 android:visibility="gone" />
+
+            <!-- v3.2: offer to set a PIN (password confirmation first) -->
+            <TextView
+                android:id="@+id/pinOfferButton"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:paddingStart="20dp"
+                android:paddingEnd="20dp"
+                android:text="@string/pin_set_offer"
+                android:textColor="@color/accent_blue"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
     </ScrollView>
+
+    <!-- Info icon over the password screen (PIN/vault screens have their own) -->
+    <ImageButton
+        android:id="@+id/authInfoButton"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="8dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/pin_info_title"
+        android:src="@drawable/ic_info"
+        android:visibility="gone" />
+
+    <!-- v3.2 Private Folder PIN entry -->
+    <LinearLayout
+        android:id="@+id/pinContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
+
+            <ImageButton
+                android:id="@+id/pinBack"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/back"
+                android:src="@drawable/ic_arrow_back" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:text="@string/private_folder_title"
+                android:textColor="@color/text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/pinInfoButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/pin_info_title"
+                android:src="@drawable/ic_info" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingTop="72dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/pin_enter"
+                android:textColor="@color/text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp">
+
+                <LinearLayout
+                    android:id="@+id/pinBoxes"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/pinBox1"
+                        android:layout_width="58dp"
+                        android:layout_height="64dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:textColor="@color/text_primary"
+                        android:textSize="26sp" />
+
+                    <TextView
+                        android:id="@+id/pinBox2"
+                        android:layout_width="58dp"
+                        android:layout_height="64dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:textColor="@color/text_primary"
+                        android:textSize="26sp" />
+
+                    <TextView
+                        android:id="@+id/pinBox3"
+                        android:layout_width="58dp"
+                        android:layout_height="64dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:textColor="@color/text_primary"
+                        android:textSize="26sp" />
+
+                    <TextView
+                        android:id="@+id/pinBox4"
+                        android:layout_width="58dp"
+                        android:layout_height="64dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center"
+                        android:textColor="@color/text_primary"
+                        android:textSize="26sp" />
+                </LinearLayout>
+
+                <!-- Invisible numeric input over the boxes: tapping the
+                     boxes focuses it and the numeric keyboard opens. -->
+                <EditText
+                    android:id="@+id/pinInput"
+                    android:layout_width="262dp"
+                    android:layout_height="64dp"
+                    android:alpha="0"
+                    android:background="@null"
+                    android:contentDescription="@string/pin_enter"
+                    android:cursorVisible="false"
+                    android:digits="0123456789"
+                    android:inputType="numberPassword"
+                    android:maxLength="4"
+                    android:maxLines="1" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/pinError"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:gravity="center"
+                android:text="@string/pin_wrong"
+                android:textColor="@color/badge_red"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/forgotPinButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:padding="10dp"
+                android:text="@string/pin_forgot"
+                android:textColor="@color/accent_blue"
+                android:textSize="16sp" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Vault contents -->
     <LinearLayout
@@ -173,6 +352,29 @@
                 android:textColor="@color/text_primary"
                 android:textSize="14sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/pinButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_chip"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="14dp"
+                android:text="@string/pin_chip"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/vaultInfoButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/pin_info_title"
+                android:src="@drawable/ic_info" />
 
             <TextView
                 android:id="@+id/lockButton"

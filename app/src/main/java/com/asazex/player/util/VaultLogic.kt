@@ -86,7 +86,7 @@ object VaultLogic {
             VaultFolder(
                 name = folderDisplayName(dir),
                 dir = dir,
-                fileCount = dir.listFiles()?.count { it.isFile } ?: 0
+                fileCount = vaultFiles(dir).size
             )
         }.sortedBy { it.name.lowercase() }
     }
@@ -133,14 +133,15 @@ object VaultLogic {
      */
     fun deleteFolder(vaultRoot: File, folder: VaultFolder, deleteFiles: Boolean): Boolean {
         if (!isInsideVault(vaultRoot, folder.dir) || !isFolderDir(folder.dir)) return false
-        val files = folder.dir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val files = vaultFiles(folder.dir)
         if (!deleteFiles) {
             for (file in files) {
                 if (moveFile(file, vaultRoot) == null) return false
             }
         } else {
-            files.forEach { it.delete() }
+            files.forEach { deleteVaultFile(it) }
         }
+        folder.dir.listFiles()?.forEach { it.delete() }
         return folder.dir.delete()
     }
 
@@ -163,13 +164,22 @@ object VaultLogic {
                 n++
             }
         }
-        if (file.renameTo(dest)) return dest
+        if (file.renameTo(dest)) {
+            val sidecar = sidecarFor(file)
+            if (sidecar.isFile) sidecar.renameTo(sidecarFor(dest))
+            return dest
+        }
         // Cross-filesystem fallback (should not happen inside filesDir).
         return try {
             file.inputStream().use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
             if (dest.length() == file.length()) {
+                val sidecar = sidecarFor(file)
+                if (sidecar.isFile) {
+                    sidecar.copyTo(sidecarFor(dest), overwrite = true)
+                    sidecar.delete()
+                }
                 file.delete()
                 dest
             } else {
@@ -187,6 +197,180 @@ object VaultLogic {
         dir.canonicalFile.parentFile == vaultRoot.canonicalFile
     } catch (e: Exception) {
         false
+    }
+
+// ----- True move into vault (v3.0) -----
+    // A hidden file must disappear from every other gallery/player: the
+    // vault copy is verified (size + SHA-256), then the original is
+    // deleted from MediaStore. If deletion is declined or fails, the
+    // vault copy is rolled back so nothing looks hidden while the
+    // original is still visible — unless the user explicitly chose to
+    // keep the original (copy), knowing it stays visible.
+
+    enum class MoveChoice { MOVE, COPY_KEEP_ORIGINAL, CANCEL }
+
+    enum class DeleteOutcome { DELETED, DECLINED, FAILED, NOT_NEEDED_COPY }
+
+    enum class MoveResult { HIDDEN, KEPT_COPY_VISIBLE, ROLLED_BACK_NOT_HIDDEN }
+
+    fun decideAfterDelete(choice: MoveChoice, outcome: DeleteOutcome): MoveResult =
+        when {
+            choice == MoveChoice.COPY_KEEP_ORIGINAL -> MoveResult.KEPT_COPY_VISIBLE
+            outcome == DeleteOutcome.DELETED -> MoveResult.HIDDEN
+            else -> MoveResult.ROLLED_BACK_NOT_HIDDEN
+        }
+
+    /** Copy is trusted only when size and checksum both match the source. */
+    fun verifyCopy(
+        expectedSize: Long,
+        actualSize: Long,
+        expectedSha256: String?,
+        actualSha256: String?
+    ): Boolean {
+        if (actualSize <= 0) return false
+        if (expectedSize > 0 && expectedSize != actualSize) return false
+        if (!expectedSha256.isNullOrEmpty() && !actualSha256.isNullOrEmpty() &&
+            !expectedSha256.equals(actualSha256, ignoreCase = true)
+        ) return false
+        return true
+    }
+
+    fun sha256Hex(file: File): String? = try {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) {
+        null
+    }
+
+    // ----- Vault metadata sidecars -----
+    // Each hidden file may have "<file>.nsmeta" beside it holding the
+    // original display name / mime / relative path / size / checksum so
+    // Restore can put it back faithfully. Sidecars are never listed as
+    // vault files and travel with their file on move/delete.
+
+    const val SIDECAR_SUFFIX = ".nsmeta"
+
+    fun isSidecarName(name: String): Boolean =
+        name.lowercase().endsWith(SIDECAR_SUFFIX)
+
+    fun sidecarFor(file: File): File = File(file.parentFile, file.name + SIDECAR_SUFFIX)
+
+    /** Real hidden files in a vault directory (sidecars excluded). */
+    fun vaultFiles(dir: File): List<File> =
+        dir.listFiles()?.filter { it.isFile && !isSidecarName(it.name) } ?: emptyList()
+
+    data class VaultMeta(
+        val displayName: String,
+        val mimeType: String,
+        val relativePath: String,
+        val sizeBytes: Long,
+        val sha256: String
+    )
+
+    fun encodeMeta(meta: VaultMeta): String {
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        return listOf(
+            "name=" + enc(meta.displayName),
+            "mime=" + enc(meta.mimeType),
+            "path=" + enc(meta.relativePath),
+            "size=" + meta.sizeBytes,
+            "sha256=" + enc(meta.sha256)
+        ).joinToString("\n")
+    }
+
+    fun decodeMeta(text: String?): VaultMeta? {
+        if (text.isNullOrBlank()) return null
+        val map = mutableMapOf<String, String>()
+        for (line in text.lines()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val value = try {
+                java.net.URLDecoder.decode(line.substring(eq + 1), "UTF-8")
+            } catch (e: Exception) {
+                line.substring(eq + 1)
+            }
+            map[line.substring(0, eq).trim()] = value
+        }
+        val name = map["name"].orEmpty()
+        if (name.isEmpty()) return null
+        return VaultMeta(
+            displayName = name,
+            mimeType = map["mime"].orEmpty(),
+            relativePath = map["path"].orEmpty(),
+            sizeBytes = map["size"]?.toLongOrNull() ?: 0L,
+            sha256 = map["sha256"].orEmpty()
+        )
+    }
+
+    fun writeMeta(file: File, meta: VaultMeta): Boolean = try {
+        sidecarFor(file).writeText(encodeMeta(meta))
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    fun readMeta(file: File): VaultMeta? = try {
+        val sidecar = sidecarFor(file)
+        if (sidecar.isFile) decodeMeta(sidecar.readText()) else null
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Delete a hidden file together with its sidecar. */
+    fun deleteVaultFile(file: File): Boolean {
+        sidecarFor(file).delete()
+        return file.delete() || !file.exists()
+    }
+
+    // ----- Restore destination -----
+
+    enum class RestoreKind { VIDEO, IMAGE, AUDIO, OTHER }
+
+    fun restoreKind(mimeType: String?, displayName: String): RestoreKind {
+        val mime = mimeType.orEmpty().lowercase()
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        return when {
+            mime.startsWith("video/") || ext in
+                setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "wmv") ->
+                RestoreKind.VIDEO
+            mime.startsWith("image/") || ext in
+                setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif") ->
+                RestoreKind.IMAGE
+            mime.startsWith("audio/") || ext in
+                setOf("mp3", "m4a", "aac", "ogg", "wav", "flac", "opus") ->
+                RestoreKind.AUDIO
+            else -> RestoreKind.OTHER
+        }
+    }
+
+    fun defaultRelativePath(kind: RestoreKind): String = when (kind) {
+        RestoreKind.VIDEO -> "Movies/NSPlayer"
+        RestoreKind.IMAGE -> "Pictures/NSPlayer"
+        RestoreKind.AUDIO -> "Music/NSPlayer"
+        RestoreKind.OTHER -> "Download/NSPlayer"
+    }
+
+    /**
+     * Accept an original relative path only if it is a plain relative
+     * folder path (no absolute path, no ".." escape); otherwise null so
+     * the caller falls back to the default NSPlayer folder.
+     */
+    fun sanitizeRelativePath(raw: String?): String? {
+        val trimmed = raw.orEmpty().trim()
+        if (trimmed.startsWith("/") || trimmed.contains('\\')) return null
+        val path = trimmed.trim('/')
+        if (path.isEmpty()) return null
+        val parts = path.split('/').filter { it.isNotEmpty() && it != "." }
+        if (parts.isEmpty() || parts.any { it == ".." }) return null
+        return parts.joinToString("/")
     }
 
     /** Resolution quality label for a video height (240p … 4K). */

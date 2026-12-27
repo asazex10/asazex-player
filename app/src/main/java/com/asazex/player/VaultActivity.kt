@@ -8,9 +8,17 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextWatcher
+import android.text.method.DigitsKeyListener
 import android.util.Patterns
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -19,13 +27,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.core.content.FileProvider
 import com.asazex.player.data.AdminSyncManager
+import com.asazex.player.data.VaultMoveController
+import com.asazex.player.data.VaultMover
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.databinding.ActivityVaultBinding
 import com.asazex.player.model.VaultEntry
 import com.asazex.player.model.VaultFolderItem
 import com.asazex.player.model.VaultItem
 import com.asazex.player.ui.VaultAdapter
+import com.asazex.player.util.PinLogic
 import com.asazex.player.util.VaultLogic
 import java.io.File
 import java.util.concurrent.Executors
@@ -33,8 +45,9 @@ import java.util.concurrent.Executors
 /**
  * Privacy Vault: a local Gmail + password account (no server, no real Google
  * sign-in — see VaultAccountStore) guards photos/videos copied into the app's
- * private internal storage (filesDir/vault), so they disappear from the
- * gallery. The vault auto-locks whenever this screen is left.
+ * private internal storage (filesDir/vault) and the originals are
+ * deleted from MediaStore (v3.0 true move), so they disappear from
+ * every gallery and player until restored. The vault auto-locks whenever this screen is left.
  */
 class VaultActivity : AppCompatActivity() {
 
@@ -43,6 +56,18 @@ class VaultActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private var unlocked = false
     private var items: List<VaultItem> = emptyList()
+
+    // v3.2 PIN: true only after "Forgot PIN?" in this visit, so the
+    // password screen shows instead of bouncing back to the PIN screen.
+    // Reset on lock/unlock, so the next visit asks for the PIN first.
+    private var passwordFallback = false
+
+    // Settings "Private Folder PIN" row: open PIN management right after
+    // the user unlocks (PIN or password), never before authentication.
+    private var pendingPinManage = false
+
+    // Guards the PIN watcher while a wrong PIN shakes and clears.
+    private var pinVerifying = false
 
     // v2.3 vault folders: null = main vault root, otherwise the open folder.
     private var currentFolder: VaultFolderItem? = null
@@ -60,10 +85,30 @@ class VaultActivity : AppCompatActivity() {
             if (uris.isNotEmpty()) importItems(uris)
         }
 
-    private val trashLauncher =
-        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-            // Result (removed or kept) needs no action; copies are already safe.
+    private val vaultDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            pickerOpen = true
+            vaultMover.onConsentResult(result.resultCode == RESULT_OK)
         }
+
+    private val vaultMover: VaultMoveController by lazy {
+        VaultMoveController(
+            activity = this,
+            executor = executor,
+            launchConsent = { sender ->
+                pickerOpen = true
+                binding.vaultProgress.visibility = View.GONE
+                vaultDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            onBusy = { busy ->
+                binding.vaultProgress.visibility =
+                    if (busy) View.VISIBLE else View.GONE
+            },
+            onDone = { refresh() }
+        )
+    }
 
     private val vaultDir: File get() = File(filesDir, "vault").apply { mkdirs() }
 
@@ -83,9 +128,35 @@ class VaultActivity : AppCompatActivity() {
         })
         binding.addButton.setOnClickListener {
             pickerOpen = true
-            pickerLauncher.launch(arrayOf("image/*", "video/*"))
+            pickerLauncher.launch(arrayOf("*/*"))
         }
         binding.authButton.setOnClickListener { submitAuth() }
+        // v3.2 Private Folder PIN wiring.
+        pendingPinManage = intent.getBooleanExtra(EXTRA_MANAGE_PIN, false)
+        binding.pinBack.setOnClickListener { finish() }
+        binding.pinInfoButton.setOnClickListener { showPinInfoDialog() }
+        binding.authInfoButton.setOnClickListener { showPinInfoDialog() }
+        binding.vaultInfoButton.setOnClickListener { showPinInfoDialog() }
+        binding.forgotPinButton.setOnClickListener { showForgotPinDialog() }
+        binding.pinButton.setOnClickListener { showPinManageDialog() }
+        binding.pinOfferButton.setOnClickListener { offerSetPinFromAuth() }
+        binding.pinInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val raw = s?.toString().orEmpty()
+                val clean = PinLogic.sanitizeInput(raw)
+                if (raw != clean) {
+                    binding.pinInput.setText(clean)
+                    binding.pinInput.setSelection(clean.length)
+                    return
+                }
+                updatePinBoxes(clean.length)
+                if (clean.length == PinLogic.PIN_LENGTH && !pinVerifying) {
+                    verifyEnteredPin(clean)
+                }
+            }
+        })
         showAuth()
     }
 
@@ -113,10 +184,104 @@ class VaultActivity : AppCompatActivity() {
 
     // ----- Auth -----
 
+    /**
+     * Entry dispatcher (v3.2): account + PIN set -> PIN screen first
+     * (unless the user just tapped "Forgot PIN?"); otherwise the
+     * existing Gmail/password screen, unchanged.
+     */
     private fun showAuth() {
+        if (!passwordFallback &&
+            PinLogic.shouldShowPinFirst(account.hasAccount, account.hasPin)
+        ) {
+            showPin()
+        } else {
+            showPasswordAuth()
+        }
+    }
+
+    private fun showPin() {
         unlocked = false
         currentFolder = null
+        pinVerifying = false
+        binding.pinContainer.visibility = View.VISIBLE
+        binding.authContainer.visibility = View.GONE
+        binding.authInfoButton.visibility = View.GONE
+        binding.vaultContainer.visibility = View.GONE
+        binding.addButton.visibility = View.GONE
+        binding.pinError.visibility = View.GONE
+        binding.pinInput.text?.clear()
+        updatePinBoxes(0)
+        binding.pinInput.requestFocus()
+        binding.pinInput.post {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(binding.pinInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun updatePinBoxes(enteredLength: Int) {
+        val boxes = listOf(
+            binding.pinBox1, binding.pinBox2, binding.pinBox3, binding.pinBox4
+        )
+        PinLogic.boxStates(enteredLength).forEachIndexed { index, filled ->
+            boxes[index].text = if (filled) "●" else ""
+        }
+    }
+
+    private fun verifyEnteredPin(pin: String) {
+        if (account.verifyPin(pin)) {
+            binding.pinInput.text?.clear()
+            hideKeyboard()
+            unlock()
+        } else {
+            pinVerifying = true
+            binding.pinError.visibility = View.VISIBLE
+            android.animation.ObjectAnimator.ofFloat(
+                binding.pinBoxes, "translationX",
+                0f, -18f, 18f, -12f, 12f, -6f, 6f, 0f
+            ).setDuration(350).start()
+            binding.pinBoxes.postDelayed({
+                pinVerifying = false
+                if (!unlocked && !isFinishing && !isDestroyed) {
+                    binding.pinInput.text?.clear()
+                    updatePinBoxes(0)
+                    binding.pinInput.requestFocus()
+                }
+            }, 400)
+        }
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(binding.root.windowToken, 0)
+    }
+
+    private fun showForgotPinDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pin_forgot_title)
+            .setMessage(R.string.pin_forgot_msg)
+            .setPositiveButton(R.string.pin_use_password) { _, _ ->
+                passwordFallback = true
+                binding.pinInput.text?.clear()
+                showAuth()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showPinInfoDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pin_info_title)
+            .setMessage(R.string.pin_info_msg)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun showPasswordAuth() {
+        unlocked = false
+        currentFolder = null
+        binding.pinContainer.visibility = View.GONE
         binding.authContainer.visibility = View.VISIBLE
+        binding.authInfoButton.visibility = View.VISIBLE
         binding.vaultContainer.visibility = View.GONE
         binding.addButton.visibility = View.GONE
         binding.authError.visibility = View.GONE
@@ -154,6 +319,11 @@ class VaultActivity : AppCompatActivity() {
                 binding.authHint.setOnClickListener(null)
             }
         }
+        // v3.2: no PIN yet -> offer to set one. Tapping it still requires
+        // the vault password first (see offerSetPinFromAuth), so nobody
+        // else can put a PIN on this Privacy folder.
+        binding.pinOfferButton.visibility =
+            if (account.hasAccount && !account.hasPin) View.VISIBLE else View.GONE
     }
 
     private fun submitAuth() {
@@ -183,6 +353,18 @@ class VaultActivity : AppCompatActivity() {
                     VaultLogic.RegisterError.NONE -> {
                         account.register(email, password)
                         unlock()
+                        // Just authenticated by creating the account: offer
+                        // the optional PIN right away (skippable).
+                        if (!pendingPinManage) {
+                            AlertDialog.Builder(this)
+                                .setTitle(R.string.pin_set_title)
+                                .setMessage(R.string.pin_offer_after_register)
+                                .setPositiveButton(R.string.pin_set_offer) { _, _ ->
+                                    showSetPinDialog()
+                                }
+                                .setNegativeButton(R.string.pin_later, null)
+                                .show()
+                        }
                     }
                     VaultLogic.RegisterError.INVALID_EMAIL ->
                         showError(getString(R.string.vault_invalid_email))
@@ -202,16 +384,186 @@ class VaultActivity : AppCompatActivity() {
 
     private fun unlock() {
         unlocked = true
+        passwordFallback = false
+        binding.pinContainer.visibility = View.GONE
         binding.authContainer.visibility = View.GONE
+        binding.authInfoButton.visibility = View.GONE
         binding.vaultContainer.visibility = View.VISIBLE
         binding.addButton.visibility = View.VISIBLE
         refresh()
+        if (pendingPinManage) {
+            pendingPinManage = false
+            binding.vaultContainer.post { showPinManageDialog() }
+        }
     }
 
     private fun lock() {
         items = emptyList()
         adapter.submitEntries(emptyList())
+        passwordFallback = false
+        binding.pinInput.text?.clear()
         showAuth()
+    }
+
+    // ----- PIN set / change / remove (v3.2) -----
+
+    /** PIN offer on the password screen: password confirmation first. */
+    private fun offerSetPinFromAuth() {
+        confirmIdentity(
+            messageRes = R.string.pin_need_password_first,
+            passwordOnly = true
+        ) { showSetPinDialog() }
+    }
+
+    /** Inside the unlocked vault (PIN chip / Settings row after unlock). */
+    private fun showPinManageDialog() {
+        if (!account.hasPin) {
+            showSetPinDialog()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pin_manage_title)
+            .setItems(
+                arrayOf(
+                    getString(R.string.pin_change),
+                    getString(R.string.pin_remove)
+                )
+            ) { _, which ->
+                // Changing/removing always re-confirms PIN or password,
+                // even inside the unlocked vault.
+                confirmIdentity {
+                    if (which == 0) {
+                        showSetPinDialog(changing = true)
+                    } else {
+                        account.clearPin()
+                        Toast.makeText(
+                            this, R.string.pin_removed, Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * Ask for the current PIN or the vault password before a PIN change.
+     * With [passwordOnly] (setting a first PIN from the lock screen) only
+     * the password counts. Wrong entry keeps the dialog open.
+     */
+    private fun confirmIdentity(
+        messageRes: Int = R.string.pin_confirm_msg,
+        passwordOnly: Boolean = false,
+        onConfirmed: () -> Unit
+    ) {
+        val input = EditText(this).apply {
+            hint = getString(
+                if (passwordOnly) R.string.vault_password_only_hint
+                else R.string.pin_identity_hint
+            )
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        val error = TextView(this).apply {
+            setText(R.string.pin_confirm_wrong)
+            setTextColor(getColor(R.color.badge_red))
+            visibility = View.GONE
+        }
+        val container = dialogContainer(input, error)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.pin_confirm_title)
+            .setMessage(messageRes)
+            .setView(container)
+            .setPositiveButton(R.string.ok, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val entered = input.text?.toString().orEmpty()
+                val ok = account.verifyPassword(entered) ||
+                    (!passwordOnly && account.verifyPin(entered))
+                if (ok) {
+                    dialog.dismiss()
+                    onConfirmed()
+                } else {
+                    error.visibility = View.VISIBLE
+                    input.text?.clear()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    /** Enter a new 4-digit PIN twice; errors stay in the dialog. */
+    private fun showSetPinDialog(changing: Boolean = false) {
+        fun pinField(hintRes: Int) = EditText(this).apply {
+            hint = getString(hintRes)
+            inputType = InputType.TYPE_CLASS_NUMBER or
+                InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            keyListener = DigitsKeyListener.getInstance("0123456789")
+            filters = arrayOf(InputFilter.LengthFilter(PinLogic.PIN_LENGTH))
+            setSingleLine()
+        }
+        val newPin = pinField(R.string.pin_new_hint)
+        val confirmPin = pinField(R.string.pin_confirm_hint)
+        val error = TextView(this).apply {
+            setTextColor(getColor(R.color.badge_red))
+            visibility = View.GONE
+        }
+        val container = dialogContainer(newPin, confirmPin, error)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(
+                if (changing) R.string.pin_change_title
+                else R.string.pin_set_title
+            )
+            .setMessage(R.string.pin_set_msg)
+            .setView(container)
+            .setPositiveButton(R.string.pin_set_button, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pin = newPin.text?.toString().orEmpty()
+                val confirm = confirmPin.text?.toString().orEmpty()
+                when (PinLogic.validateNewPin(pin, confirm)) {
+                    PinLogic.PinError.NONE -> {
+                        if (account.setPin(pin)) {
+                            dialog.dismiss()
+                            Toast.makeText(
+                                this, R.string.pin_saved, Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            error.setText(R.string.vault_failed)
+                            error.visibility = View.VISIBLE
+                        }
+                    }
+                    PinLogic.PinError.WRONG_LENGTH -> {
+                        error.setText(R.string.pin_error_length)
+                        error.visibility = View.VISIBLE
+                    }
+                    PinLogic.PinError.NON_DIGIT -> {
+                        error.setText(R.string.pin_error_digits)
+                        error.visibility = View.VISIBLE
+                    }
+                    PinLogic.PinError.MISMATCH -> {
+                        error.setText(R.string.pin_error_mismatch)
+                        error.visibility = View.VISIBLE
+                        confirmPin.text?.clear()
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun dialogContainer(vararg views: View): LinearLayout {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            views.forEach { addView(it) }
+        }
     }
 
     /** Back: folder -> main vault -> leave. Never traps the user. */
@@ -236,9 +588,19 @@ class VaultActivity : AppCompatActivity() {
         if (unlocked) AdminSyncManager.syncAsync(this)
         // Existing hidden files live in the vault root and appear as-is
         // (migration-safe); folders are sub-directories shown first.
-        val files = currentDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val files = VaultLogic.vaultFiles(currentDir)
         items = files.map { file ->
-            VaultItem(file, displayName(file), isVideoFile(file.name))
+            val meta = VaultLogic.readMeta(file)
+            val name = meta?.displayName?.takeIf { it.isNotBlank() } ?: displayName(file)
+            val kind = VaultLogic.restoreKind(meta?.mimeType, name)
+            VaultItem(
+                file = file,
+                displayName = name,
+                isVideo = kind == VaultLogic.RestoreKind.VIDEO,
+                isImage = kind == VaultLogic.RestoreKind.IMAGE,
+                isAudio = kind == VaultLogic.RestoreKind.AUDIO,
+                mimeType = meta?.mimeType.orEmpty()
+            )
         }.sortedByDescending { it.file.lastModified() }
         val entries = mutableListOf<VaultEntry>()
         if (currentFolder == null) {
@@ -401,30 +763,58 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun openItem(item: VaultItem) {
-        if (item.isVideo) {
-            val videos = items.filter { it.isVideo }
-            val index = videos.indexOf(item).coerceAtLeast(0)
-            pickerOpen = true // returning from player should not re-lock mid-flow
-            startActivity(
-                Intent(this, PlayerActivity::class.java).apply {
-                    putExtra(
-                        PlayerActivity.EXTRA_URIS,
-                        videos.map { Uri.fromFile(it.file).toString() }.toTypedArray()
-                    )
-                    putExtra(
-                        PlayerActivity.EXTRA_TITLES,
-                        videos.map { it.displayName }.toTypedArray()
-                    )
-                    putExtra(PlayerActivity.EXTRA_INDEX, index)
-                    putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_VIDEO)
-                }
-            )
-        } else {
-            pickerOpen = true
-            startActivity(
+        pickerOpen = true // returning should not re-lock mid-flow
+        when {
+            item.isVideo || item.isAudio -> {
+                val playable = items.filter { it.isVideo == item.isVideo && it.isAudio == item.isAudio }
+                val index = playable.indexOf(item).coerceAtLeast(0)
+                startActivity(
+                    Intent(this, PlayerActivity::class.java).apply {
+                        putExtra(
+                            PlayerActivity.EXTRA_URIS,
+                            playable.map { Uri.fromFile(it.file).toString() }.toTypedArray()
+                        )
+                        putExtra(
+                            PlayerActivity.EXTRA_TITLES,
+                            playable.map { it.displayName }.toTypedArray()
+                        )
+                        putExtra(PlayerActivity.EXTRA_INDEX, index)
+                        putExtra(
+                            PlayerActivity.EXTRA_MEDIA_TYPE,
+                            if (item.isAudio) PlayerActivity.MEDIA_AUDIO
+                            else PlayerActivity.MEDIA_VIDEO
+                        )
+                    }
+                )
+            }
+            item.isImage -> startActivity(
                 Intent(this, PhotoViewActivity::class.java)
                     .putExtra(PhotoViewActivity.EXTRA_PATH, item.file.absolutePath)
             )
+            else -> {
+                // Generic file: hand it to another app only on this tap,
+                // through a temporary read grant.
+                try {
+                    val uri = FileProvider.getUriForFile(
+                        this, packageName + ".fileprovider", item.file
+                    )
+                    val mime = item.mimeType.ifBlank {
+                        VaultMover.mimeForName(item.displayName)
+                    }
+                    startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, mime)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            },
+                            item.displayName
+                        )
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this, R.string.vault_open_failed, Toast.LENGTH_LONG)
+                        .show()
+                }
+            }
         }
     }
 
@@ -442,79 +832,15 @@ class VaultActivity : AppCompatActivity() {
         popup.show()
     }
 
-    // ----- Import -----
+    // ----- Import (v3.0 true move) -----
 
     private fun importItems(uris: List<Uri>) {
-        // Import into the folder that is open right now (or the main vault).
-        val targetDir = currentDir
-        binding.vaultProgress.visibility = View.VISIBLE
-        executor.execute {
-            var imported = 0
-            for (uri in uris) {
-                try {
-                    val name = queryDisplayName(uri) ?: "file_${System.currentTimeMillis()}"
-                    val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val dest = File(targetDir, "${System.currentTimeMillis()}_$safe")
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    } ?: continue
-                    if (dest.length() > 0) imported++ else dest.delete()
-                } catch (e: Exception) {
-                    // Skip unreadable items, keep importing the rest.
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                binding.vaultProgress.visibility = View.GONE
-                refresh()
-                if (imported > 0) {
-                    Toast.makeText(
-                        this, getString(R.string.vault_added, imported), Toast.LENGTH_SHORT
-                    ).show()
-                    offerRemoveOriginals(uris)
-                } else {
-                    Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) return cursor.getString(0)
-            }
-        return uri.lastPathSegment?.substringAfterLast('/')
-    }
-
-    private fun offerRemoveOriginals(uris: List<Uri>) {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.vault_remove_originals_title)
-            .setMessage(R.string.vault_remove_originals_msg)
-            .setPositiveButton(R.string.vault_remove) { _, _ -> removeOriginals(uris) }
-            .setNegativeButton(R.string.vault_keep, null)
-            .show()
-    }
-
-    private fun removeOriginals(uris: List<Uri>) {
+        // Move (default) into the folder that is open right now: verified
+        // copy, then the original is deleted so no other gallery/player
+        // can see it. Declining the system delete dialog rolls the copy
+        // back and the file stays visible — never half-hidden.
         pickerOpen = true
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
-                trashLauncher.launch(
-                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                )
-            } else {
-                executor.execute {
-                    uris.forEach { uri ->
-                        try { contentResolver.delete(uri, null, null) } catch (e: Exception) { }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // Originals stay in the gallery; vault copies are unaffected.
-            Toast.makeText(this, R.string.vault_failed, Toast.LENGTH_LONG).show()
-        }
+        vaultMover.start(uris, currentDir)
     }
 
     // ----- Restore / delete -----
@@ -522,12 +848,8 @@ class VaultActivity : AppCompatActivity() {
     private fun restore(item: VaultItem) {
         binding.vaultProgress.visibility = View.VISIBLE
         executor.execute {
-            val ok = try {
-                restoreToGallery(item)
-            } catch (e: Exception) {
-                false
-            }
-            if (ok) item.file.delete()
+            val ok = VaultMover.restore(this, item.file)
+            if (ok) VaultLogic.deleteVaultFile(item.file)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 binding.vaultProgress.visibility = View.GONE
@@ -541,65 +863,12 @@ class VaultActivity : AppCompatActivity() {
         }
     }
 
-    private fun restoreToGallery(item: VaultItem): Boolean {
-        val mime = mimeFor(item.displayName, item.isVideo)
-        val collection = if (item.isVideo) {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, item.displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(
-                    MediaStore.MediaColumns.RELATIVE_PATH,
-                    if (item.isVideo) {
-                        Environment.DIRECTORY_MOVIES + "/NSPlayer"
-                    } else {
-                        Environment.DIRECTORY_PICTURES + "/NSPlayer"
-                    }
-                )
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-        }
-        val uri = contentResolver.insert(collection, values) ?: return false
-        val copied = contentResolver.openOutputStream(uri)?.use { output ->
-            item.file.inputStream().use { it.copyTo(output) }
-            true
-        } ?: false
-        if (!copied) {
-            contentResolver.delete(uri, null, null)
-            return false
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            contentResolver.update(uri, values, null, null)
-        }
-        return true
-    }
-
-    private fun mimeFor(name: String, isVideo: Boolean): String =
-        when (name.substringAfterLast('.', "").lowercase()) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            "mp4", "m4v" -> "video/mp4"
-            "mkv" -> "video/x-matroska"
-            "webm" -> "video/webm"
-            "mov" -> "video/quicktime"
-            "3gp" -> "video/3gpp"
-            else -> if (isVideo) "video/*" else "image/*"
-        }
-
     private fun confirmDelete(item: VaultItem) {
         AlertDialog.Builder(this)
             .setTitle(R.string.vault_delete_title)
             .setMessage(getString(R.string.vault_delete_msg, item.displayName))
             .setPositiveButton(R.string.vault_delete) { _, _ ->
-                item.file.delete()
+                VaultLogic.deleteVaultFile(item.file)
                 refresh()
                 Toast.makeText(this, R.string.vault_deleted, Toast.LENGTH_SHORT).show()
             }
@@ -608,6 +877,9 @@ class VaultActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** Settings PIN row: manage PIN after unlocking (never before). */
+        const val EXTRA_MANAGE_PIN = "manage_pin"
+
         private val VIDEO_EXTENSIONS =
             setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts", "flv", "wmv")
     }

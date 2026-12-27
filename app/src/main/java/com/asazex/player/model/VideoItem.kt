@@ -15,8 +15,14 @@ data class VideoItem(
     val width: Int,
     val height: Int,
     val dateAddedSec: Long = 0L,
-    val hasSrt: Boolean = false
+    val hasSrt: Boolean = false,
+    /** v3.1: MediaStore RELATIVE_PATH, for Path sorting. */
+    val relativePath: String = "",
+    /** v3.1: MIME type, for Type sorting. */
+    val mimeType: String = ""
 ) {
+    val extension: String
+        get() = title.substringAfterLast('.', "").lowercase()
     /** True when the video was added to the device within the last 7 days.
      *  Computed once at construction (background query thread), not per
      *  list bind (v1.9 performance). */

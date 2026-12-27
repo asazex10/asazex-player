@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v3.2 original flat dark-grey folder. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="70dp" android:height="52dp"
+    android:viewportWidth="96" android:viewportHeight="72">
+    <path android:fillColor="#3E4856" android:pathData="M10,10a6,6 0,0 1,6 -6h16l7,8h41a6,6 0,0 1,6 6v40a6,6 0,0 1,-6 6H16a6,6 0,0 1,-6 -6z"/>
+</vector>

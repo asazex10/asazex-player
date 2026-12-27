@@ -21,6 +21,13 @@ class VideoAdapter(
 ) : RecyclerView.Adapter<VideoAdapter.VideoViewHolder>() {
 
     var gridMode: Boolean = false
+    /** v3.1 View/Sort Fields/Advanced toggles + badge period. */
+    var newBadgeDays: Int = 7
+    var showDuration: Boolean = true
+    var showNewLabel: Boolean = true
+    var showInfo: Boolean = true
+    var showSrtBadge: Boolean = true
+    var showResumeBar: Boolean = true
     private var videos: List<VideoItem> = emptyList()
 
     init {
@@ -64,14 +71,22 @@ class VideoAdapter(
         val video = videos[position]
         val context = holder.itemView.context
         holder.title.text = video.title
-        holder.title.setTextColor(
-            if (video.isNew) holder.newTitleColor else holder.titleColor
-        )
+        holder.title.setTextColor(holder.titleColor)
         holder.duration.text = video.durationText
+        holder.duration.visibility = if (showDuration) View.VISIBLE else View.GONE
+        holder.newLabel.visibility =
+            if (showNewLabel && video.isNewWithinDays(newBadgeDays)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         holder.subtitle.text = video.subtitleText
-        holder.srtBadge.visibility = if (video.hasSrt) View.VISIBLE else View.GONE
+        holder.subtitle.visibility =
+            if (showInfo || gridMode) View.VISIBLE else View.GONE
+        holder.srtBadge.visibility =
+            if (showSrtBadge && video.hasSrt) View.VISIBLE else View.GONE
         val fraction = resumeFraction(video)
-        if (fraction > 0.01f && fraction < 0.99f) {
+        if (showResumeBar && fraction > 0.01f && fraction < 0.99f) {
             holder.resumeProgress.progress = (fraction * 100).toInt()
             holder.resumeProgress.visibility = View.VISIBLE
         } else {
@@ -89,13 +104,16 @@ class VideoAdapter(
 
     class VideoViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         // Resolved once per holder, not on every bind (v1.9).
-        val titleColor: Int = ContextCompat.getColor(itemView.context, R.color.text_primary)
+        // v3.2: video titles are cyan like the reference (list + grid).
+        val titleColor: Int =
+            ContextCompat.getColor(itemView.context, R.color.video_title_cyan)
         val newTitleColor: Int =
             ContextCompat.getColor(itemView.context, R.color.title_new_blue)
         val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)
         val title: TextView = itemView.findViewById(R.id.title)
         val subtitle: TextView = itemView.findViewById(R.id.subtitle)
         val duration: TextView = itemView.findViewById(R.id.duration)
+        val newLabel: TextView = itemView.findViewById(R.id.newLabel)
         val srtBadge: TextView = itemView.findViewById(R.id.srtBadge)
         val resumeProgress: ProgressBar = itemView.findViewById(R.id.resumeProgress)
         val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
