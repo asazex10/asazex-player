@@ -58,6 +58,7 @@ import com.asazex.player.ui.ViewSortDialog
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.MediaFileOps
 import com.asazex.player.util.PhotoLogic
+import com.asazex.player.data.WatchedStore
 import com.asazex.player.util.SettingsLogic
 import com.asazex.player.util.VideoFileTools
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -291,6 +292,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // v2.9: Settings may have changed theme/FAB/badge/grid/hidden.
         applyAppSettings()
+        // v3.3: returning from the player may have watched a video:
+        // its NEW label and the folder badge must drop at once.
+        if (allVideos.isNotEmpty()) applyWatched()
         if (permissionGranted && !loading && allVideos.isNotEmpty()) render()
         // Photo viewer deleted/locked a photo: refresh the photo lists.
         if (PhotoViewActivity.photosChanged) {
@@ -482,8 +486,6 @@ class MainActivity : AppCompatActivity() {
                 R.drawable.bg_home_gradient_v32
             )
         }
-        folderAdapter.newBadgeDays = settings.newBadgeDays
-        videoAdapter.newBadgeDays = settings.newBadgeDays
         videoAdapter.showDuration = settings.showDuration
         videoAdapter.showNewLabel = settings.showNewLabel
         videoAdapter.showInfo = settings.showVideoInfo
@@ -1285,6 +1287,18 @@ class MainActivity : AppCompatActivity() {
 
     // ----- Data -----
 
+    /** v3.3: stamp watched/unseen on every video from WatchedStore. */
+    private fun applyWatched() {
+        val keys = WatchedStore(this).watchedKeys()
+        allVideos.forEach { video ->
+            video.watched = com.asazex.player.util.UnseenLogic.isWatched(
+                video.id, video.relativePath, video.title, keys
+            )
+        }
+        foldersDirty = true
+        sortedAllCache = null
+    }
+
     private fun loadVideos() {
         loading = true
         binding.progress.visibility = View.VISIBLE
@@ -1298,6 +1312,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 allVideos = videos
+                applyWatched()
                 updateFolderHighlight()
                 sortedAllCache = null
                 foldersDirty = true
@@ -1469,7 +1484,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 emptyMap()
             }
-        val newDays = AppSettings(this).newBadgeDays
         val playedIds: Set<Long> =
             if (sortField == AppSettings.SORT_STATUS) {
                 videos.filter {
@@ -1482,7 +1496,7 @@ class MainActivity : AppCompatActivity() {
         fun statusRank(video: VideoItem): Int {
             val played = video.id in playedIds
             return when {
-                !played && video.isNewWithinDays(newDays) -> 0
+                !played && video.isNew -> 0
                 !played -> 1
                 else -> 2
             }

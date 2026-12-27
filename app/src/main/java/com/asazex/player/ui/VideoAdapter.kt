@@ -21,8 +21,7 @@ class VideoAdapter(
 ) : RecyclerView.Adapter<VideoAdapter.VideoViewHolder>() {
 
     var gridMode: Boolean = false
-    /** v3.1 View/Sort Fields/Advanced toggles + badge period. */
-    var newBadgeDays: Int = 7
+    /** v3.1 View/Sort Fields/Advanced toggles. */
     var showDuration: Boolean = true
     var showNewLabel: Boolean = true
     var showInfo: Boolean = true
@@ -43,7 +42,8 @@ class VideoAdapter(
             override fun getOldListSize() = old.size
             override fun getNewListSize() = list.size
             override fun areItemsTheSame(o: Int, n: Int) = old[o].id == list[n].id
-            override fun areContentsTheSame(o: Int, n: Int) = old[o] == list[n]
+            override fun areContentsTheSame(o: Int, n: Int) =
+                old[o] == list[n] && old[o].watched == list[n].watched
         })
         videos = list
         diff.dispatchUpdatesTo(this)
@@ -75,7 +75,7 @@ class VideoAdapter(
         holder.duration.text = video.durationText
         holder.duration.visibility = if (showDuration) View.VISIBLE else View.GONE
         holder.newLabel.visibility =
-            if (showNewLabel && video.isNewWithinDays(newBadgeDays)) {
+            if (showNewLabel && video.isNew) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -104,9 +104,9 @@ class VideoAdapter(
 
     class VideoViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         // Resolved once per holder, not on every bind (v1.9).
-        // v3.2: video titles are cyan like the reference (list + grid).
+        // v3.3: video titles are white like the original screenshots.
         val titleColor: Int =
-            ContextCompat.getColor(itemView.context, R.color.video_title_cyan)
+            ContextCompat.getColor(itemView.context, R.color.text_primary)
         val newTitleColor: Int =
             ContextCompat.getColor(itemView.context, R.color.title_new_blue)
         val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)

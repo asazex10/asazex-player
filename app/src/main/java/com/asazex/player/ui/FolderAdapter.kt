@@ -16,8 +16,6 @@ class FolderAdapter(
     private val onLongClick: (folder: VideoFolder) -> Unit = {}
 ) : RecyclerView.Adapter<FolderAdapter.FolderViewHolder>() {
 
-    /** v2.9 Settings: 'New' badge period in days. */
-    var newBadgeDays: Int = 7
 
     /** v3.1: bucket of the last-played video; its name shows cyan. */
     var highlightBucketId: Long? = null
@@ -48,8 +46,7 @@ class FolderAdapter(
             override fun areContentsTheSame(o: Int, n: Int) =
                 old[o].name == list[n].name &&
                     old[o].videos.size == list[n].videos.size &&
-                    old[o].newCountWithinDays(newBadgeDays) ==
-                        list[n].newCountWithinDays(newBadgeDays)
+                    old[o].newCount == list[n].newCount
         })
         folders = list
         diff.dispatchUpdatesTo(this)
@@ -73,7 +70,7 @@ class FolderAdapter(
         } else {
             holder.itemView.context.getString(R.string.video_count, folder.videos.size)
         }
-        val newCount = folder.newCountWithinDays(newBadgeDays)
+        val newCount = folder.newCount
         if (newCount > 0) {
             holder.newBadge.text = newCount.toString()
             holder.newBadge.visibility = View.VISIBLE

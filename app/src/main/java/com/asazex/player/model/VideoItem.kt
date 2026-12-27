@@ -21,20 +21,13 @@ data class VideoItem(
     /** v3.1: MIME type, for Type sorting. */
     val mimeType: String = ""
 ) {
+    /** v3.3: true once watched; NEW label/badge mean unseen, not recent. */
+    var watched: Boolean = false
+
     val extension: String
         get() = title.substringAfterLast('.', "").lowercase()
-    /** True when the video was added to the device within the last 7 days.
-     *  Computed once at construction (background query thread), not per
-     *  list bind (v1.9 performance). */
-    val isNew: Boolean get() = isNewWithinDays(7)
-
-    /** v2.9: 'New' badge period is a Settings choice (3/7/14/30 days). */
-    fun isNewWithinDays(days: Int): Boolean {
-        val added = if (dateAddedSec > 0) dateAddedSec else dateModifiedSec
-        return com.asazex.player.util.SettingsLogic.isNew(
-            added, System.currentTimeMillis() / 1000, days
-        )
-    }
+    /** v3.3: NEW = downloaded/added and not watched even once yet. */
+    val isNew: Boolean get() = !watched
 
     /** Precomputed row strings so binding a row does no formatting. */
     val durationText: String = FormatUtils.duration(durationMs)
@@ -47,9 +40,6 @@ data class VideoItem(
         }
     }
 
-    companion object {
-        const val NEW_WINDOW_SEC = 7L * 24 * 60 * 60
-    }
 }
 
 data class VideoFolder(
@@ -58,10 +48,9 @@ data class VideoFolder(
     val videos: List<VideoItem>
 ) {
     val cover: VideoItem get() = videos.first()
-    val newCount: Int get() = newCountWithinDays(7)
-
-    fun newCountWithinDays(days: Int): Int =
-        videos.count { it.isNewWithinDays(days) }
+    /** v3.3: red badge = unseen (never watched) videos in this folder. */
+    val newCount: Int get() =
+        com.asazex.player.util.UnseenLogic.badgeCount(videos.map { it.isNew })
 }
 
 data class AudioItem(

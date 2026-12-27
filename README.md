@@ -26,6 +26,16 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.4** — Home design fix matched to the reference screenshot:
+  spaced top-bar icons, folder silhouette with a clear tab, chip glyphs,
+  denser folder rows (~9-10 on screen), badge straddling the folder.
+
+- **v3.3** — NEW means unseen: a video keeps its pink NEW label and counts
+  into its folder's red badge until watched once (3s of playback), then
+  both drop; recent/resume videos migrate as watched. White video titles,
+  last-played folder name cyan, clear person+gear profile icon, home
+  proportions matched to the reference screenshots.
+
 - **v3.2** — Screenshot-matched design (original icons, Share not MXShare):
   home chips Music / Privacy / Share / Video Playlist / Photos, slate
   View/Sort dialog, cyan video titles, profile cards; Private Folder
@@ -202,6 +212,10 @@ Free to use and modify for personal projects. Add your preferred open-source
 license file if you redistribute it.
 
 ## Changelog
+
+- **v3.4** — Home design fix matched to the reference screenshot:
+  spaced top-bar icons, folder silhouette with a clear tab, chip glyphs,
+  denser folder rows (~9-10 on screen), badge straddling the folder.
 
 - **v3.0** — Privacy Vault is now a true move: hiding a photo, video or
   any file copies it into the vault, verifies the copy (size + SHA-256),

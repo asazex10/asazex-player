@@ -77,6 +77,8 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import com.asazex.player.data.PlaybackStore
+import com.asazex.player.data.WatchedStore
+import com.asazex.player.util.UnseenLogic
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.data.VaultMoveController
 import com.asazex.player.data.VideoRepository
@@ -250,7 +252,34 @@ class PlayerActivity : AppCompatActivity() {
     private val progressRunnable = object : Runnable {
         override fun run() {
             updateProgress()
+            trackWatched()
             handler.postDelayed(this, 500L)
+        }
+    }
+
+    // v3.3 unseen: accumulate real playing time per video; at 3s (or
+    // on finish) the video counts watched, so NEW/badge drop.
+    private var watchedIndex: Int = -1
+    private var watchedPlayedMs: Long = 0L
+    private var watchedMarked: Boolean = false
+
+    private fun trackWatched() {
+        val p = player ?: return
+        if (isAudio || isDirect || isStream) return
+        val index = p.currentMediaItemIndex
+        if (index != watchedIndex) {
+            watchedIndex = index
+            watchedPlayedMs = 0L
+            watchedMarked = false
+        }
+        if (watchedMarked) return
+        if (p.isPlaying) watchedPlayedMs += 500L
+        val finished = p.playbackState == Player.STATE_ENDED
+        if (UnseenLogic.shouldMarkWatched(watchedPlayedMs, finished)) {
+            videoIds.getOrNull(index)?.let { id ->
+                WatchedStore(this).markWatched(id)
+            }
+            watchedMarked = true
         }
     }
     private val hideRunnable = Runnable { setControlsVisible(false) }

@@ -80,7 +80,7 @@
             android:ellipsize="end"
             android:lineSpacingMultiplier="1.08"
             android:maxLines="3"
-            android:textColor="@color/video_title_cyan"
+            android:textColor="@color/text_primary"
             android:textSize="16sp" />
 
         <TextView

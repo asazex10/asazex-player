@@ -273,17 +273,19 @@ class SettingsActivity : AppCompatActivity() {
             settings.showFab
         ) { settings.showFab = it }
         choiceRow(
-            "'New' badge period", "নতুন ভিডিওর লাল চিহ্ন কতদিন থাকবে",
-            "${settings.newBadgeDays} days"
+            "NEW badge", "না-দেখা ভিডিওতে NEW, ফোল্ডারে লাল সংখ্যা",
+            "Unseen videos"
         ) {
-            pickFrom(
-                "'New' badge period",
-                SettingsLogic.NEW_BADGE_DAYS.map { "$it days" },
-                SettingsLogic.NEW_BADGE_DAYS.indexOf(settings.newBadgeDays)
-            ) { which ->
-                settings.newBadgeDays = SettingsLogic.NEW_BADGE_DAYS[which]
-                buildContent()
-            }
+            android.app.AlertDialog.Builder(this)
+                .setTitle("NEW badge")
+                .setMessage(
+                    "যে ভিডিও এখনো একবারও দেখা হয়নি, তাতে NEW লেখা " +
+                        "থাকবে। ফোল্ডারের উপরের লাল সংখ্যা হলো ওই " +
+                        "ফোল্ডারে না-দেখা ভিডিওর সংখ্যা। একটা ভিডিও " +
+                        "দেখলেই NEW চলে যাবে আর সংখ্যা এক কমে যাবে।"
+                )
+                .setPositiveButton("ঠিক আছে", null)
+                .show()
         }
         choiceRow(
             "Default view", "ভিডিও তালিকা কীভাবে দেখাবে",
