@@ -1,6 +1,7 @@
 package com.asazex.player.ui
 
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Handler
 import android.os.Looper
@@ -17,21 +18,26 @@ import com.asazex.player.R
 import com.asazex.player.model.VaultEntry
 import com.asazex.player.model.VaultFolderItem
 import com.asazex.player.model.VaultItem
+import com.asazex.player.util.FormatUtils
 import java.util.concurrent.Executors
 
 /**
- * Vault grid: folders first (folder icon + name + count), then hidden
- * files with thumbnails. Thumbnails decode downsampled off the main
- * thread, so even 4K videos never decode at full size here.
+ * v3.6 Privacy home parity: folder rows like the home Folders list
+ * (flat folder, name, count, red unseen badge), file rows like the
+ * video list (thumbnail, duration, pink NEW, 3-dot menu), and a photo
+ * grid cell. Thumbnails/durations load downsampled off the main thread.
  */
 class VaultAdapter(
     private val onClick: (VaultItem) -> Unit,
     private val onMenu: (VaultItem, View) -> Unit,
     private val onFolderClick: (VaultFolderItem) -> Unit = {},
     private val onFolderMenu: (VaultFolderItem, View) -> Unit = { _, _ -> }
-) : RecyclerView.Adapter<VaultAdapter.Holder>() {
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var entries: List<VaultEntry> = emptyList()
+
+    /** Photo section shows grid cells; everything else rows. */
+    var gridMode: Boolean = false
 
     fun submitEntries(list: List<VaultEntry>) {
         entries = list
@@ -41,51 +47,163 @@ class VaultAdapter(
     fun submitList(list: List<VaultItem>) =
         submitEntries(list.map { VaultEntry.FileEntry(it) })
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =
-        Holder(LayoutInflater.from(parent.context).inflate(R.layout.item_vault, parent, false))
-
-    override fun onBindViewHolder(holder: Holder, position: Int) {
-        when (val entry = entries[position]) {
-            is VaultEntry.Folder -> bindFolder(holder, entry.folder)
-            is VaultEntry.FileEntry -> bindFile(holder, entry.item)
-        }
+    override fun getItemViewType(position: Int): Int = when (entries[position]) {
+        is VaultEntry.Folder -> TYPE_FOLDER
+        is VaultEntry.FileEntry -> if (gridMode) TYPE_GRID else TYPE_ROW
     }
 
-    private fun bindFolder(holder: Holder, folder: VaultFolderItem) {
-        holder.thumbnail.tag = "folder:" + folder.dir.absolutePath
-        holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_INSIDE
-        holder.thumbnail.setPadding(28, 28, 28, 28)
-        holder.thumbnail.setImageResource(R.drawable.ic_folder)
-        holder.playGlyph.visibility = View.GONE
-        holder.title.text = holder.itemView.context.getString(
-            R.string.vault_folder_count, folder.name, folder.fileCount
-        )
-        holder.itemView.setOnClickListener { onFolderClick(folder) }
-        holder.itemView.setOnLongClickListener { onFolderMenu(folder, holder.menuButton); true }
-        holder.menuButton.setOnClickListener { onFolderMenu(folder, it) }
-    }
-
-    private fun bindFile(holder: Holder, item: VaultItem) {
-        holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_CROP
-        holder.thumbnail.setPadding(0, 0, 0, 0)
-        holder.title.text = item.displayName
-        holder.playGlyph.visibility = if (item.isVideo) View.VISIBLE else View.GONE
-        if (item.isVideo || item.isImage) {
-            loadThumb(item, holder.thumbnail)
-        } else {
-            holder.thumbnail.tag = "file:" + item.file.absolutePath
-            holder.thumbnail.scaleType = ImageView.ScaleType.CENTER_INSIDE
-            holder.thumbnail.setPadding(28, 28, 28, 28)
-            holder.thumbnail.setImageResource(
-                if (item.isAudio) R.drawable.ic_music else R.drawable.ic_open_file
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return when (viewType) {
+            TYPE_FOLDER -> FolderHolder(
+                inflater.inflate(R.layout.item_folder, parent, false)
+            )
+            TYPE_GRID -> GridHolder(
+                inflater.inflate(R.layout.item_vault, parent, false)
+            )
+            else -> RowHolder(
+                inflater.inflate(R.layout.item_vault_row, parent, false)
             )
         }
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        when (val entry = entries[position]) {
+            is VaultEntry.Folder -> bindFolder(holder as FolderHolder, entry.folder)
+            is VaultEntry.FileEntry -> when (holder) {
+                is GridHolder -> bindGrid(holder, entry.item)
+                is RowHolder -> bindRow(holder, entry.item)
+                else -> Unit
+            }
+        }
+    }
+
+    override fun getItemCount(): Int = entries.size
+
+    private fun bindFolder(holder: FolderHolder, folder: VaultFolderItem) {
+        val ctx = holder.itemView.context
+        holder.title.text = folder.name
+        holder.title.setTextColor(ctx.getColor(R.color.text_primary))
+        holder.count.text = if (folder.fileCount == 1) {
+            ctx.getString(R.string.vault_one_file)
+        } else {
+            ctx.getString(R.string.vault_files_count, folder.fileCount)
+        }
+        holder.cameraGlyph.visibility = View.GONE
+        if (folder.unseenCount > 0) {
+            holder.newBadge.visibility = View.VISIBLE
+            holder.newBadge.text = folder.unseenCount.toString()
+        } else {
+            holder.newBadge.visibility = View.GONE
+        }
+        holder.itemView.setOnClickListener { onFolderClick(folder) }
+        holder.itemView.setOnLongClickListener {
+            onFolderMenu(folder, holder.itemView); true
+        }
+    }
+
+    private fun bindRow(holder: RowHolder, item: VaultItem) {
+        holder.title.text = item.displayName
+        holder.newLabel.visibility =
+            if (item.unseen && item.isVideo) View.VISIBLE else View.GONE
+        holder.srtBadge.visibility = View.GONE
+        holder.resumeProgress.visibility = View.GONE
+        val ctx = holder.itemView.context
+        val sizeText = FormatUtils.fileSize(item.file.length())
+        holder.subtitle.visibility = View.VISIBLE
+        holder.subtitle.text = if (item.outsideExists) {
+            ctx.getString(R.string.vault_outside_exists_warn) + "  •  " + sizeText
+        } else {
+            sizeText
+        }
+        holder.subtitle.setTextColor(
+            ctx.getColor(
+                if (item.outsideExists) R.color.badge_red
+                else R.color.text_secondary
+            )
+        )
+        bindThumbAndDuration(item, holder.thumbnail, holder.duration)
         holder.itemView.setOnClickListener { onClick(item) }
         holder.itemView.setOnLongClickListener { onMenu(item, holder.menuButton); true }
         holder.menuButton.setOnClickListener { onMenu(item, it) }
     }
 
-    override fun getItemCount(): Int = entries.size
+    private fun bindGrid(holder: GridHolder, item: VaultItem) {
+        holder.title.text = item.displayName
+        holder.playGlyph.visibility = if (item.isVideo) View.VISIBLE else View.GONE
+        holder.newLabel.visibility =
+            if (item.unseen && item.isVideo) View.VISIBLE else View.GONE
+        bindThumbAndDuration(item, holder.thumbnail, null)
+        holder.itemView.setOnClickListener { onClick(item) }
+        holder.itemView.setOnLongClickListener { onMenu(item, holder.menuButton); true }
+        holder.menuButton.setOnClickListener { onMenu(item, it) }
+    }
+
+    private fun bindThumbAndDuration(
+        item: VaultItem,
+        imageView: ImageView,
+        durationView: TextView?
+    ) {
+        if (item.isVideo || item.isImage) {
+            imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+            imageView.setPadding(0, 0, 0, 0)
+            loadThumb(item, imageView)
+        } else {
+            imageView.tag = "file:" + item.file.absolutePath
+            imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            imageView.setPadding(28, 28, 28, 28)
+            imageView.setImageResource(
+                if (item.isAudio) R.drawable.ic_music else R.drawable.ic_open_file
+            )
+        }
+        if (durationView != null) {
+            when {
+                item.durationMs > 0 -> {
+                    durationView.visibility = View.VISIBLE
+                    durationView.text = FormatUtils.duration(item.durationMs)
+                }
+                item.isVideo || item.isAudio -> {
+                    durationView.visibility = View.GONE
+                    loadDuration(item, durationView)
+                }
+                else -> durationView.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun loadDuration(item: VaultItem, durationView: TextView) {
+        val key = "dur:" + item.file.absolutePath
+        durationView.tag = key
+        durationCache.get(key)?.let { ms ->
+            if (ms > 0) {
+                durationView.visibility = View.VISIBLE
+                durationView.text = FormatUtils.duration(ms)
+            }
+            return
+        }
+        executor.execute {
+            val ms = try {
+                val retriever = MediaMetadataRetriever()
+                retriever.setDataSource(item.file.absolutePath)
+                val value = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION
+                )?.toLongOrNull() ?: 0L
+                retriever.release()
+                value
+            } catch (e: Exception) {
+                0L
+            }
+            durationCache.put(key, ms)
+            if (ms > 0) {
+                mainHandler.post {
+                    if (durationView.tag == key) {
+                        durationView.visibility = View.VISIBLE
+                        durationView.text = FormatUtils.duration(ms)
+                    }
+                }
+            }
+        }
+    }
 
     private fun loadThumb(item: VaultItem, imageView: ImageView) {
         val key = item.file.absolutePath
@@ -95,14 +213,11 @@ class VaultAdapter(
         executor.execute {
             val bitmap = try {
                 if (item.isVideo) {
-                    // MINI_KIND is a small fixed-size thumbnail: a 4K file
-                    // is never decoded at full resolution for the grid.
                     @Suppress("DEPRECATION")
                     ThumbnailUtils.createVideoThumbnail(
                         item.file.absolutePath, MediaStore.Video.Thumbnails.MINI_KIND
                     )
                 } else {
-                    // Bounds first, then decode downsampled to ~512px max.
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(item.file.absolutePath, bounds)
                     var sample = 1
@@ -124,19 +239,42 @@ class VaultAdapter(
         }
     }
 
-    class Holder(view: View) : RecyclerView.ViewHolder(view) {
+    class FolderHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val title: TextView = view.findViewById(R.id.title)
+        val count: TextView = view.findViewById(R.id.count)
+        val newBadge: TextView = view.findViewById(R.id.newBadge)
+        val cameraGlyph: ImageView = view.findViewById(R.id.cameraGlyph)
+    }
+
+    class RowHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val thumbnail: ImageView = view.findViewById(R.id.thumbnail)
+        val newLabel: TextView = view.findViewById(R.id.newLabel)
+        val duration: TextView = view.findViewById(R.id.duration)
+        val resumeProgress: View = view.findViewById(R.id.resumeProgress)
+        val title: TextView = view.findViewById(R.id.title)
+        val srtBadge: TextView = view.findViewById(R.id.srtBadge)
+        val subtitle: TextView = view.findViewById(R.id.subtitle)
+        val menuButton: ImageButton = view.findViewById(R.id.menuButton)
+    }
+
+    class GridHolder(view: View) : RecyclerView.ViewHolder(view) {
         val thumbnail: ImageView = view.findViewById(R.id.thumbnail)
         val playGlyph: ImageView = view.findViewById(R.id.playGlyph)
+        val newLabel: TextView = view.findViewById(R.id.newLabel)
         val menuButton: ImageButton = view.findViewById(R.id.menuButton)
         val title: TextView = view.findViewById(R.id.title)
     }
 
     companion object {
+        private const val TYPE_FOLDER = 1
+        private const val TYPE_ROW = 2
+        private const val TYPE_GRID = 3
         private val executor = Executors.newFixedThreadPool(3)
         private val mainHandler = Handler(Looper.getMainLooper())
         private val cache = object : LruCache<String, android.graphics.Bitmap>(32 * 1024) {
             override fun sizeOf(key: String, value: android.graphics.Bitmap): Int =
                 value.byteCount / 1024
         }
+        private val durationCache = LruCache<String, Long>(256)
     }
 }

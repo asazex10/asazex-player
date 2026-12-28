@@ -41,6 +41,15 @@ class WatchedStore(context: Context) {
         }
     }
 
+    /** v3.6: vault videos use a path key (no MediaStore id). */
+    fun isWatchedKey(key: String): Boolean = key in watchedKeys()
+
+    fun markWatchedKey(key: String) {
+        if (key.isBlank()) return
+        val keys = watchedKeys().toMutableSet()
+        if (keys.add(key)) prefs.edit().putStringSet(KEY_WATCHED, keys).apply()
+    }
+
     companion object {
         private const val PREFS = "watched"
         private const val KEY_WATCHED = "watched_keys"

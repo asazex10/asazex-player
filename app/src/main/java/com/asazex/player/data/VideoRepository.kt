@@ -2,10 +2,13 @@ package com.asazex.player.data
 
 import android.content.ContentUris
 import android.content.ContentResolver
+import android.content.Context
 import android.os.Build
 import android.provider.MediaStore
 import com.asazex.player.model.AudioItem
 import com.asazex.player.model.VideoItem
+import com.asazex.player.util.VaultLogic
+import java.io.File
 
 object VideoRepository {
 
@@ -27,6 +30,10 @@ object VideoRepository {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Video.Media.RELATIVE_PATH)
+            projection.add(MediaStore.Video.Media.IS_PENDING)
+            projection.add(MediaStore.Video.Media.IS_TRASHED)
+            @Suppress("DEPRECATION")
+            projection.add(MediaStore.Video.Media.DATA)
         }
         // v1.9: one query for all .srt names instead of two File.exists()
         // disk stats per video (very slow on scoped storage).
@@ -56,8 +63,32 @@ object VideoRepository {
             } else {
                 -1
             }
+            val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Video.Media.IS_PENDING)
+            } else {
+                -1
+            }
+            val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.Video.Media.IS_TRASHED)
+            } else {
+                -1
+            }
+            val dataCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+            } else {
+                -1
+            }
 
             while (cursor.moveToNext()) {
+                // v3.7: never list pending/trashed rows or broken
+                // leftover rows whose file is gone (blank thumbnail,
+                // will not play — the Privacy-move leftover entry).
+                if (pendingCol >= 0 && cursor.getInt(pendingCol) != 0) continue
+                if (trashedCol >= 0 && cursor.getInt(trashedCol) != 0) continue
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                val sizeBytes = cursor.getLong(sizeCol)
+                if (isBrokenRow(sizeBytes, dataPath)) continue
                 val id = cursor.getLong(idCol)
                 val title = cursor.getString(nameCol) ?: "Video $id"
                 val relativePath = if (relativePathCol >= 0) {
@@ -71,7 +102,7 @@ object VideoRepository {
                         uri = ContentUris.withAppendedId(collection, id),
                         title = title,
                         durationMs = cursor.getLong(durationCol),
-                        sizeBytes = cursor.getLong(sizeCol),
+                        sizeBytes = sizeBytes,
                         dateModifiedSec = cursor.getLong(dateCol),
                         bucketId = cursor.getLong(bucketIdCol),
                         bucketName = cursor.getString(bucketNameCol) ?: "Unknown folder",
@@ -92,6 +123,41 @@ object VideoRepository {
         // limited in ExoPlayer); listing them is still better than hiding.
         videos.addAll(queryExtraVideoFiles(resolver, videos))
         return videos
+    }
+
+    /**
+     * v3.7 broken-row check. File stat only when a path is known;
+     * parent-folder check keeps unmounted-SD videos listed.
+     */
+    fun isBrokenRow(sizeBytes: Long, dataPath: String?): Boolean {
+        if (sizeBytes <= 0L) return true
+        if (dataPath.isNullOrBlank()) return false
+        val file = File(dataPath)
+        val exists = try { file.exists() } catch (e: Exception) { null }
+        if (exists != false) return false
+        val parentExists = try {
+            file.parentFile?.exists()
+        } catch (e: Exception) {
+            null
+        }
+        return VaultLogic.isBrokenListRow(
+            sizeBytes, dataPath, exists, parentExists
+        )
+    }
+
+    /**
+     * MediaStore generation (Android 11+): changes whenever media is
+     * added/removed, so returning from Privacy/player reloads the
+     * list only when something actually changed (speed + no stale
+     * leftover entries). -1 when unavailable.
+     */
+    fun mediaGeneration(context: Context): Long {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return -1L
+        return try {
+            MediaStore.getGeneration(context, MediaStore.VOLUME_EXTERNAL)
+        } catch (e: Exception) {
+            -1L
+        }
     }
 
     private val EXTRA_VIDEO_EXTENSIONS =
@@ -119,7 +185,9 @@ object VideoRepository {
                     MediaStore.Files.FileColumns.DATE_MODIFIED,
                     MediaStore.Files.FileColumns.DATE_ADDED,
                     MediaStore.Files.FileColumns.RELATIVE_PATH,
-                    MediaStore.Files.FileColumns.MIME_TYPE
+                    MediaStore.Files.FileColumns.MIME_TYPE,
+                    @Suppress("DEPRECATION")
+                    MediaStore.Files.FileColumns.DATA
                 ),
                 selection,
                 args,
@@ -128,6 +196,7 @@ object VideoRepository {
                 while (cursor.moveToNext()) {
                     val title = cursor.getString(1) ?: continue
                     val size = cursor.getLong(2)
+                    if (isBrokenRow(size, cursor.getString(7))) continue
                     if (!seen.add(title.lowercase() + "|" + size)) continue
                     val relativePath = cursor.getString(5)?.trim('/') ?: ""
                     val bucket = relativePath.substringAfterLast('/', relativePath)

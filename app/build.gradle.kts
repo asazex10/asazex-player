@@ -19,8 +19,8 @@ android {
         applicationId = "com.asazex.player"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "3.5"
+        versionCode = 28
+        versionName = "3.7"
     }
 
     signingConfigs {

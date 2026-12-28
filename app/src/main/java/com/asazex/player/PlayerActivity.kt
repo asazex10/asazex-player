@@ -269,7 +269,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun trackWatched() {
         val p = player ?: return
-        if (isAudio || isDirect || isStream) return
+        if (isAudio || isStream) return // v3.6: direct vault files count too
         val index = p.currentMediaItemIndex
         if (index != watchedIndex) {
             watchedIndex = index
@@ -280,8 +280,21 @@ class PlayerActivity : AppCompatActivity() {
         if (p.isPlaying) watchedPlayedMs += 500L
         val finished = p.playbackState == Player.STATE_ENDED
         if (UnseenLogic.shouldMarkWatched(watchedPlayedMs, finished)) {
-            videoIds.getOrNull(index)?.let { id ->
+            val id = videoIds.getOrNull(index)
+            if (id != null) {
                 WatchedStore(this).markWatched(id)
+            } else {
+                // v3.6: vault file (no MediaStore id) — path key so its
+                // NEW label and the Privacy folder badge drop too.
+                directUris.getOrNull(index)?.let { uri ->
+                    if (uri.contains("/vault/")) {
+                        WatchedStore(this).markWatchedKey(
+                            com.asazex.player.util.VaultLogic.vaultWatchedKey(
+                                android.net.Uri.parse(uri).path.orEmpty()
+                            )
+                        )
+                    }
+                }
             }
             watchedMarked = true
         }
@@ -394,7 +407,7 @@ class PlayerActivity : AppCompatActivity() {
             3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
-        binding.playerView.resizeMode = resizeMode
+        applyResizeMode()
         binding.pipButton.visibility =
             if (appSettings.pipEnabled) View.VISIBLE else View.GONE
         updatePrevNextVisibility()
@@ -582,6 +595,9 @@ class PlayerActivity : AppCompatActivity() {
                 videoWidth = videoSize.width
                 videoHeight = videoSize.height
                 if (rotationMode == ROTATION_AUTO) applyRotation()
+                // v3.7: default fit fills the whole screen once the
+                // real video size is known (no empty band on top).
+                applyResizeMode()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -978,6 +994,41 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+
+    /**
+     * v3.7 full-screen: the video surface is full-bleed; the default
+     * FIT TO SCREEN zoom-crops modest aspect mismatches so no empty
+     * band is left at the top/bottom, while extreme mismatches keep
+     * plain FIT. Explicit CROP/STRETCH/100% modes stay exact.
+     */
+    private fun applyResizeMode() {
+        val metrics = resources.displayMetrics
+        resizeMode = when (
+            com.asazex.player.util.MediaControls.fitDecision(
+                resizeIndex, videoWidth, videoHeight,
+                metrics.widthPixels, metrics.heightPixels
+            )
+        ) {
+            com.asazex.player.util.MediaControls.FitDecision.ZOOM_CROP ->
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            com.asazex.player.util.MediaControls.FitDecision.FILL_STRETCH ->
+                AspectRatioFrameLayout.RESIZE_MODE_FILL
+            com.asazex.player.util.MediaControls.FitDecision.FIT ->
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        binding.playerView.resizeMode = resizeMode
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
     private fun cycleResizeMode() {
         resizeIndex = (resizeIndex + 1) % RESIZE_LABELS.size
         resizeMode = when (resizeIndex) {
@@ -985,7 +1036,7 @@ class PlayerActivity : AppCompatActivity() {
             3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL   // STRETCH
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT // FIT TO SCREEN / 100%
         }
-        binding.playerView.resizeMode = resizeMode
+        applyResizeMode()
         resetZoom() // resize button also clears any pinch zoom
         applyResizeToolBackgrounds()
         showCenterLabel(RESIZE_LABELS[resizeIndex])
@@ -3620,6 +3671,13 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (android.os.Build.VERSION.SDK_INT >=
+            android.os.Build.VERSION_CODES.P
+        ) {
+            window.attributes.layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams
+                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         val controller = WindowInsetsControllerCompat(window, binding.root)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =

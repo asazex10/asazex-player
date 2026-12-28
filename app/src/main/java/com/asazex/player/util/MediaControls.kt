@@ -44,6 +44,46 @@ object MediaControls {
     fun stepTarget(currentMs: Long, direction: Int, durationMs: Long): Long =
         clampSeekTarget(currentMs + direction * SEEK_STEP_MS, durationMs)
 
+    // ----- v3.7 full-screen fit -----
+
+    enum class FitDecision { FIT, ZOOM_CROP, FILL_STRETCH }
+
+    /**
+     * Default "FIT TO SCREEN" must fill the screen: plain FIT leaves a
+     * big empty band at the top/bottom of a tall phone for a 9:16
+     * video (user complaint). When the aspect mismatch is modest
+     * (crop loses at most ~30% of one side) zoom-crop to fill the
+     * whole screen; for extreme mismatches (e.g. 21:9 film on a
+     * portrait phone) keep FIT so nothing important is cut off.
+     * Explicit user modes: 1=CROP always zoom, 3=STRETCH always fill,
+     * 2=100% plain fit.
+     */
+    fun fitDecision(
+        resizeIndex: Int,
+        videoWidth: Int,
+        videoHeight: Int,
+        screenWidth: Int,
+        screenHeight: Int
+    ): FitDecision = when (resizeIndex) {
+        1 -> FitDecision.ZOOM_CROP
+        3 -> FitDecision.FILL_STRETCH
+        2 -> FitDecision.FIT
+        else -> {
+            if (videoWidth <= 0 || videoHeight <= 0 ||
+                screenWidth <= 0 || screenHeight <= 0
+            ) {
+                FitDecision.FIT
+            } else {
+                val videoAspect = videoWidth.toDouble() / videoHeight
+                val screenAspect = screenWidth.toDouble() / screenHeight
+                val mismatch = maxOf(
+                    videoAspect / screenAspect, screenAspect / videoAspect
+                )
+                if (mismatch <= 1.35) FitDecision.ZOOM_CROP else FitDecision.FIT
+            }
+        }
+    }
+
     /** v2.9: fast-seek step is a Settings choice (5/10/15/30 seconds). */
     fun stepTarget(
         currentMs: Long, direction: Int, durationMs: Long, stepMs: Long

@@ -272,7 +272,11 @@ object VaultLogic {
         val mimeType: String,
         val relativePath: String,
         val sizeBytes: Long,
-        val sha256: String
+        val sha256: String,
+        // v3.6: where the original lived, so a copy-hidden file whose
+        // original is still outside can be found and cleaned up.
+        val originalUri: String = "",
+        val originalPath: String = ""
     )
 
     fun encodeMeta(meta: VaultMeta): String {
@@ -282,7 +286,9 @@ object VaultLogic {
             "mime=" + enc(meta.mimeType),
             "path=" + enc(meta.relativePath),
             "size=" + meta.sizeBytes,
-            "sha256=" + enc(meta.sha256)
+            "sha256=" + enc(meta.sha256),
+            "ouri=" + enc(meta.originalUri),
+            "opath=" + enc(meta.originalPath)
         ).joinToString("\n")
     }
 
@@ -306,7 +312,9 @@ object VaultLogic {
             mimeType = map["mime"].orEmpty(),
             relativePath = map["path"].orEmpty(),
             sizeBytes = map["size"]?.toLongOrNull() ?: 0L,
-            sha256 = map["sha256"].orEmpty()
+            sha256 = map["sha256"].orEmpty(),
+            originalUri = map["ouri"].orEmpty(),
+            originalPath = map["opath"].orEmpty()
         )
     }
 
@@ -373,6 +381,65 @@ object VaultLogic {
         return parts.joinToString("/")
     }
 
+
+    // ----- v3.6 true-move verification + outside cleanup -----
+
+    enum class OriginalState { GONE, STILL_EXISTS, UNKNOWN }
+
+    /**
+     * Decide whether the original is really gone after a delete.
+     * [mediaRowFound] = MediaStore still has the row (null = could not
+     * query), [fileExists] = the file is still on disk (null = unknown
+     * path). Either one saying "still there" wins: never claim hidden
+     * while any evidence says the original is visible outside.
+     */
+    fun decideOriginalState(mediaRowFound: Boolean?, fileExists: Boolean?): OriginalState =
+        when {
+            mediaRowFound == true || fileExists == true -> OriginalState.STILL_EXISTS
+            mediaRowFound == false || fileExists == false -> OriginalState.GONE
+            else -> OriginalState.UNKNOWN
+        }
+
+    /** A vault file needs outside cleanup when its original still exists. */
+    fun needsOutsideCleanup(meta: VaultMeta?, originalState: OriginalState): Boolean =
+        meta != null && originalState == OriginalState.STILL_EXISTS
+
+    /** Retry the delete at most twice, then roll back honestly. */
+    fun shouldRetryDelete(attemptsSoFar: Int): Boolean = attemptsSoFar < 2
+
+    // ----- v3.6 Privacy sections / sort (home parity) -----
+
+    enum class VaultSection { ALL, VIDEOS, PHOTOS, MUSIC, FILES }
+
+    fun sectionOf(kind: RestoreKind): VaultSection = when (kind) {
+        RestoreKind.VIDEO -> VaultSection.VIDEOS
+        RestoreKind.IMAGE -> VaultSection.PHOTOS
+        RestoreKind.AUDIO -> VaultSection.MUSIC
+        RestoreKind.OTHER -> VaultSection.FILES
+    }
+
+    fun inSection(section: VaultSection, kind: RestoreKind): Boolean =
+        section == VaultSection.ALL || sectionOf(kind) == section
+
+    enum class VaultSort { NAME, DATE_NEW, DATE_OLD, SIZE_BIG, SIZE_SMALL }
+
+    data class SortKey(val name: String, val modifiedMs: Long, val sizeBytes: Long)
+
+    fun sortComparator(sort: VaultSort): Comparator<SortKey> = when (sort) {
+        VaultSort.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        VaultSort.DATE_NEW -> compareByDescending { it.modifiedMs }
+        VaultSort.DATE_OLD -> compareBy { it.modifiedMs }
+        VaultSort.SIZE_BIG -> compareByDescending { it.sizeBytes }
+        VaultSort.SIZE_SMALL -> compareBy { it.sizeBytes }
+    }
+
+    /** Watched-store key for a vault video (NEW label / folder badge). */
+    fun vaultWatchedKey(filePath: String): String = "vault:$filePath"
+
+    /** Folder red badge = unseen videos in the folder, 0 = no badge. */
+    fun unseenBadgeCount(videoPaths: List<String>, watchedKeys: Set<String>): Int =
+        videoPaths.count { vaultWatchedKey(it) !in watchedKeys }
+
     /** Resolution quality label for a video height (240p … 4K). */
     fun qualityLabel(width: Int, height: Int): String {
         val h = minOf(width, height).takeIf { it > 0 } ?: maxOf(width, height)
@@ -386,5 +453,64 @@ object VaultLogic {
             h <= 1440 -> "2K"
             else -> "4K"
         }
+    }
+
+    // ----- v3.7 orphan rows + restore outcome -----
+
+    /**
+     * A MediaStore row whose file is already deleted (blank thumbnail,
+     * will not play). Happens when the file was deleted through a
+     * document provider but the media row was left behind. The row
+     * itself must be removed, or the entry keeps showing outside
+     * Privacy even though the file is hidden.
+     */
+    fun isOrphanRow(mediaRowFound: Boolean?, fileExists: Boolean?): Boolean =
+        mediaRowFound == true && fileExists == false
+
+    /**
+     * Should a listed row be hidden from our own lists as a broken
+     * leftover? Only when confident: zero/negative size, or the file
+     * is missing while its parent folder still exists (so an
+     * unmounted SD card does not hide real videos).
+     */
+    fun isBrokenListRow(
+        sizeBytes: Long,
+        dataPath: String?,
+        fileExists: Boolean?,
+        parentExists: Boolean?
+    ): Boolean = when {
+        sizeBytes <= 0L -> true
+        dataPath.isNullOrBlank() -> false
+        fileExists == false && parentExists == true -> true
+        else -> false
+    }
+
+    enum class RestoreFailure {
+        NONE, INSERT_REFUSED, WRITE_FAILED, VERIFY_FAILED,
+        STILL_PENDING, NOT_VISIBLE, EXCEPTION
+    }
+
+    data class RestoreOutcome(
+        val success: Boolean,
+        val failure: RestoreFailure = RestoreFailure.NONE,
+        val restoredName: String = "",
+        val restoredPath: String = ""
+    )
+
+    /** Bengali reason shown when Restore fails; vault copy is kept. */
+    fun restoreFailureMessageBn(failure: RestoreFailure): String = when (failure) {
+        RestoreFailure.NONE -> ""
+        RestoreFailure.INSERT_REFUSED ->
+            "গ্যালারিতে জায়গা তৈরি করা যায়নি। ফোনে জায়গা (storage) আছে কিনা দেখে আবার চেষ্টা করুন। ফাইলটা Privacy-তেই আছে।"
+        RestoreFailure.WRITE_FAILED ->
+            "ফাইলটা বাইরে লেখা যায়নি। আবার চেষ্টা করুন। ফাইলটা Privacy-তেই আছে, হারায়নি।"
+        RestoreFailure.VERIFY_FAILED ->
+            "বাইরে বের করা ফাইলটা ঠিকমতো মেলেনি, তাই বাতিল করা হয়েছে। ফাইলটা Privacy-তেই আছে।"
+        RestoreFailure.STILL_PENDING ->
+            "ফাইলটা বাইরে গেছে কিন্তু গ্যালারিতে দেখানোর অনুমতি শেষ হয়নি। আবার চেষ্টা করুন। ফাইলটা Privacy-তেও আছে।"
+        RestoreFailure.NOT_VISIBLE ->
+            "ফাইলটা বাইরে বের হলেও গ্যালারিতে দেখা যাচ্ছে না। আবার চেষ্টা করুন। ফাইলটা Privacy-তেও আছে।"
+        RestoreFailure.EXCEPTION ->
+            "Restore করতে সমস্যা হয়েছে। আবার চেষ্টা করুন। ফাইলটা Privacy-তেই আছে, হারায়নি।"
     }
 }

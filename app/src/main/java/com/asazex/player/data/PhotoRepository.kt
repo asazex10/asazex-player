@@ -2,6 +2,7 @@ package com.asazex.player.data
 
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.os.Build
 import android.provider.MediaStore
 import com.asazex.player.model.PhotoItem
 import com.asazex.player.util.PhotoLogic
@@ -15,7 +16,7 @@ object PhotoRepository {
      */
     fun queryAllPhotos(resolver: ContentResolver): List<PhotoItem> {
         val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
+        val projection = mutableListOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DISPLAY_NAME,
             MediaStore.Images.Media.SIZE,
@@ -27,10 +28,16 @@ object PhotoRepository {
             MediaStore.Images.Media.HEIGHT,
             MediaStore.Images.Media.MIME_TYPE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Images.Media.IS_PENDING)
+            projection.add(MediaStore.Images.Media.IS_TRASHED)
+            @Suppress("DEPRECATION")
+            projection.add(MediaStore.Images.Media.DATA)
+        }
         val photos = mutableListOf<PhotoItem>()
         resolver.query(
             collection,
-            projection,
+            projection.toTypedArray(),
             null,
             null,
             MediaStore.Images.Media.DATE_MODIFIED + " DESC"
@@ -47,7 +54,30 @@ object PhotoRepository {
             val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
             val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
 
+            val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
+            } else {
+                -1
+            }
+            val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.Images.Media.IS_TRASHED)
+            } else {
+                -1
+            }
+            val dataCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+            } else {
+                -1
+            }
             while (cursor.moveToNext()) {
+                if (pendingCol >= 0 && cursor.getInt(pendingCol) != 0) continue
+                if (trashedCol >= 0 && cursor.getInt(trashedCol) != 0) continue
+                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                if (VideoRepository.isBrokenRow(
+                        cursor.getLong(sizeCol), dataPath
+                    )
+                ) continue
                 val id = cursor.getLong(idCol)
                 photos.add(
                     PhotoItem(

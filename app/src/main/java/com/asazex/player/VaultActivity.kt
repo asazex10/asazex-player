@@ -27,11 +27,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.core.content.FileProvider
 import com.asazex.player.data.AdminSyncManager
 import com.asazex.player.data.VaultMoveController
 import com.asazex.player.data.VaultMover
 import com.asazex.player.data.VaultAccountStore
+import com.asazex.player.data.WatchedStore
+import com.asazex.player.util.FormatUtils
 import com.asazex.player.databinding.ActivityVaultBinding
 import com.asazex.player.model.VaultEntry
 import com.asazex.player.model.VaultFolderItem
@@ -71,6 +74,15 @@ class VaultActivity : AppCompatActivity() {
 
     // v2.3 vault folders: null = main vault root, otherwise the open folder.
     private var currentFolder: VaultFolderItem? = null
+
+    // v3.6 home parity: section chips, search, sort, photo grid.
+    private var section = VaultLogic.VaultSection.ALL
+    private var sortMode = VaultLogic.VaultSort.DATE_NEW
+    private var searchQuery = ""
+    private var outsideItems: List<VaultItem> = emptyList()
+    private val searchHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val searchRunnable = Runnable { if (unlocked) refresh() }
     private val currentDir: File get() = currentFolder?.dir ?: vaultDir
 
     private val adapter = VaultAdapter(
@@ -89,6 +101,14 @@ class VaultActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             pickerOpen = true
             vaultMover.onConsentResult(result.resultCode == RESULT_OK)
+        }
+
+    // v3.6: delete outside copies of copy-hidden files.
+    private var cleanupPending: List<VaultItem> = emptyList()
+    private val cleanupLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+            pickerOpen = true
+            verifyCleanup()
         }
 
     private val vaultMover: VaultMoveController by lazy {
@@ -118,8 +138,9 @@ class VaultActivity : AppCompatActivity() {
         setContentView(binding.root)
         account = VaultAccountStore(this)
 
-        binding.vaultRecycler.layoutManager = GridLayoutManager(this, 3)
+        binding.vaultRecycler.layoutManager = LinearLayoutManager(this)
         binding.vaultRecycler.adapter = adapter
+        wireHomeParity()
         binding.vaultBack.setOnClickListener { goBack() }
         binding.lockButton.setOnClickListener { lock() }
         binding.newFolderButton.setOnClickListener { showCreateFolderDialog() }
@@ -180,6 +201,93 @@ class VaultActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pickerOpen = false
+        // v3.6: NEW label / folder badge drop after watching in player.
+        if (unlocked) refresh()
+    }
+
+
+    // ----- v3.6 home parity wiring -----
+
+    private fun wireHomeParity() {
+        val chips = listOf(
+            binding.chipVaultAll to VaultLogic.VaultSection.ALL,
+            binding.chipVaultVideos to VaultLogic.VaultSection.VIDEOS,
+            binding.chipVaultPhotos to VaultLogic.VaultSection.PHOTOS,
+            binding.chipVaultMusic to VaultLogic.VaultSection.MUSIC,
+            binding.chipVaultFiles to VaultLogic.VaultSection.FILES
+        )
+        chips.forEach { (chip, sec) ->
+            chip.setOnClickListener {
+                section = sec
+                updateChipSelection()
+                refresh()
+            }
+        }
+        updateChipSelection()
+        binding.vaultSearchButton.setOnClickListener {
+            binding.vaultSearchBar.visibility = View.VISIBLE
+            binding.vaultSearchInput.requestFocus()
+        }
+        binding.vaultSearchClose.setOnClickListener {
+            searchQuery = ""
+            binding.vaultSearchInput.text?.clear()
+            binding.vaultSearchBar.visibility = View.GONE
+            refresh()
+        }
+        binding.vaultSearchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString().orEmpty().trim()
+                // v3.7: debounce — no full vault rescan per keystroke.
+                searchHandler.removeCallbacks(searchRunnable)
+                searchHandler.postDelayed(searchRunnable, 300)
+            }
+        })
+        binding.vaultSortButton.setOnClickListener { showSortDialog() }
+        binding.cleanupButton.setOnClickListener { startCleanup(outsideItems) }
+        binding.playFab.setOnClickListener {
+            val playable = items.filter { it.isVideo || it.isAudio }
+            if (playable.isNotEmpty()) openItem(playable.first())
+        }
+    }
+
+    private fun updateChipSelection() {
+        val chips = listOf(
+            binding.chipVaultAll to VaultLogic.VaultSection.ALL,
+            binding.chipVaultVideos to VaultLogic.VaultSection.VIDEOS,
+            binding.chipVaultPhotos to VaultLogic.VaultSection.PHOTOS,
+            binding.chipVaultMusic to VaultLogic.VaultSection.MUSIC,
+            binding.chipVaultFiles to VaultLogic.VaultSection.FILES
+        )
+        chips.forEach { (chip, sec) ->
+            chip.setBackgroundResource(
+                if (sec == section) R.drawable.bg_home_chip_selected
+                else R.drawable.bg_home_chip
+            )
+        }
+    }
+
+    private fun showSortDialog() {
+        val options = listOf(
+            VaultLogic.VaultSort.NAME to R.string.vault_sort_name,
+            VaultLogic.VaultSort.DATE_NEW to R.string.vault_sort_date_new,
+            VaultLogic.VaultSort.DATE_OLD to R.string.vault_sort_date_old,
+            VaultLogic.VaultSort.SIZE_BIG to R.string.vault_sort_size_big,
+            VaultLogic.VaultSort.SIZE_SMALL to R.string.vault_sort_size_small
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_sort_title)
+            .setSingleChoiceItems(
+                options.map { getString(it.second) }.toTypedArray(),
+                options.indexOfFirst { it.first == sortMode }
+            ) { dialog, which ->
+                sortMode = options[which].first
+                dialog.dismiss()
+                refresh()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     // ----- Auth -----
@@ -208,6 +316,7 @@ class VaultActivity : AppCompatActivity() {
         binding.authInfoButton.visibility = View.GONE
         binding.vaultContainer.visibility = View.GONE
         binding.addButton.visibility = View.GONE
+        binding.playFab.visibility = View.GONE
         binding.pinError.visibility = View.GONE
         binding.pinInput.text?.clear()
         updatePinBoxes(0)
@@ -284,6 +393,7 @@ class VaultActivity : AppCompatActivity() {
         binding.authInfoButton.visibility = View.VISIBLE
         binding.vaultContainer.visibility = View.GONE
         binding.addButton.visibility = View.GONE
+        binding.playFab.visibility = View.GONE
         binding.authError.visibility = View.GONE
         binding.passwordInput.text?.clear()
         binding.confirmInput.text?.clear()
@@ -384,6 +494,9 @@ class VaultActivity : AppCompatActivity() {
 
     private fun unlock() {
         unlocked = true
+        // Admin sync (metadata only, opt-in, throttled): on unlock,
+        // not on every refresh/keystroke (v3.7 speed).
+        AdminSyncManager.syncAsync(this)
         passwordFallback = false
         binding.pinContainer.visibility = View.GONE
         binding.authContainer.visibility = View.GONE
@@ -578,49 +691,149 @@ class VaultActivity : AppCompatActivity() {
 
     private fun openFolder(folder: VaultFolderItem) {
         currentFolder = folder
+        section = VaultLogic.VaultSection.ALL
+        updateChipSelection()
         refresh()
     }
 
     // ----- Vault contents -----
 
     private fun refresh() {
-        // v2.4 Admin Sync: metadata-only, opt-in, throttled + silent.
-        if (unlocked) AdminSyncManager.syncAsync(this)
-        // Existing hidden files live in the vault root and appear as-is
-        // (migration-safe); folders are sub-directories shown first.
-        val files = VaultLogic.vaultFiles(currentDir)
-        items = files.map { file ->
-            val meta = VaultLogic.readMeta(file)
-            val name = meta?.displayName?.takeIf { it.isNotBlank() } ?: displayName(file)
-            val kind = VaultLogic.restoreKind(meta?.mimeType, name)
-            VaultItem(
-                file = file,
-                displayName = name,
-                isVideo = kind == VaultLogic.RestoreKind.VIDEO,
-                isImage = kind == VaultLogic.RestoreKind.IMAGE,
-                isAudio = kind == VaultLogic.RestoreKind.AUDIO,
-                mimeType = meta?.mimeType.orEmpty()
-            )
-        }.sortedByDescending { it.file.lastModified() }
-        val entries = mutableListOf<VaultEntry>()
-        if (currentFolder == null) {
-            VaultLogic.listFolders(vaultDir).forEach { folder ->
-                entries.add(
-                    VaultEntry.Folder(
-                        VaultFolderItem(folder.name, folder.dir, folder.fileCount)
+        if (!unlocked) return
+        binding.vaultProgress.visibility = View.VISIBLE
+        val folderSnapshot = currentFolder
+        val sectionSnapshot = section
+        val querySnapshot = searchQuery.lowercase()
+        val sortSnapshot = sortMode
+        executor.execute {
+            // v3.7 speed: ONE scan of the vault. Previously every
+            // refresh (and every search keystroke) re-listed folders,
+            // re-read every sidecar and re-queried MediaStore several
+            // times per file, which made Privacy feel very slow.
+            val watched = WatchedStore(this).watchedKeys()
+            val folders = VaultLogic.listFolders(vaultDir)
+            val rootFiles = VaultLogic.vaultFiles(vaultDir)
+            val folderFiles = folders.associate { folder ->
+                folder.dir.absolutePath to VaultLogic.vaultFiles(folder.dir)
+            }
+            val itemCache = HashMap<String, VaultItem>()
+            fun toItem(file: File): VaultItem =
+                itemCache.getOrPut(file.absolutePath) {
+                    val meta = VaultLogic.readMeta(file)
+                    val name = meta?.displayName?.takeIf { it.isNotBlank() }
+                        ?: displayName(file)
+                    val kind = VaultLogic.restoreKind(meta?.mimeType, name)
+                    // Cheap check first: known original path on disk.
+                    // Only query MediaStore when that cannot decide.
+                    val outside = meta != null && when {
+                        meta.originalPath.isNotBlank() &&
+                            File(meta.originalPath).exists() -> true
+                        else -> VaultLogic.needsOutsideCleanup(
+                            meta, VaultMover.originalStateForMeta(this, meta)
+                        )
+                    }
+                    VaultItem(
+                        file = file,
+                        displayName = name,
+                        isVideo = kind == VaultLogic.RestoreKind.VIDEO,
+                        isImage = kind == VaultLogic.RestoreKind.IMAGE,
+                        isAudio = kind == VaultLogic.RestoreKind.AUDIO,
+                        mimeType = meta?.mimeType.orEmpty(),
+                        unseen = kind == VaultLogic.RestoreKind.VIDEO &&
+                            VaultLogic.vaultWatchedKey(file.absolutePath) !in watched,
+                        outsideExists = outside
                     )
+                }
+            val everyFile = rootFiles + folderFiles.values.flatten()
+            val outsideAll = everyFile.map { toItem(it) }
+                .filter { it.outsideExists }
+            val sourceFiles: List<File> = when {
+                folderSnapshot != null ->
+                    folderFiles[folderSnapshot.dir.absolutePath]
+                        ?: VaultLogic.vaultFiles(folderSnapshot.dir)
+                sectionSnapshot == VaultLogic.VaultSection.ALL -> rootFiles
+                else -> everyFile
+            }
+            val comparator = VaultLogic.sortComparator(sortSnapshot)
+            val loaded = sourceFiles.map { toItem(it) }
+                .filter { item ->
+                    VaultLogic.inSection(
+                        sectionSnapshot,
+                        VaultLogic.restoreKind(item.mimeType, item.displayName)
+                    )
+                }
+                .filter {
+                    querySnapshot.isEmpty() ||
+                        it.displayName.lowercase().contains(querySnapshot)
+                }
+                .sortedWith { a, b ->
+                    comparator.compare(
+                        VaultLogic.SortKey(
+                            a.displayName, a.file.lastModified(), a.file.length()
+                        ),
+                        VaultLogic.SortKey(
+                            b.displayName, b.file.lastModified(), b.file.length()
+                        )
+                    )
+                }
+            val folderEntries = mutableListOf<VaultEntry>()
+            if (folderSnapshot == null &&
+                sectionSnapshot == VaultLogic.VaultSection.ALL &&
+                querySnapshot.isEmpty()
+            ) {
+                folders.forEach { folder ->
+                    val videos = folderFiles[folder.dir.absolutePath]
+                        .orEmpty()
+                        .map { toItem(it) }
+                        .filter { it.isVideo }
+                    folderEntries.add(
+                        VaultEntry.Folder(
+                            VaultFolderItem(
+                                folder.name, folder.dir, folder.fileCount,
+                                unseenCount = videos.count { it.unseen }
+                            )
+                        )
+                    )
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || !unlocked) return@runOnUiThread
+                binding.vaultProgress.visibility = View.GONE
+                items = loaded
+                outsideItems = outsideAll
+                val grid = sectionSnapshot == VaultLogic.VaultSection.PHOTOS
+                adapter.gridMode = grid
+                binding.vaultRecycler.layoutManager =
+                    if (grid) GridLayoutManager(this, 3)
+                    else LinearLayoutManager(this)
+                val entries = folderEntries +
+                    loaded.map { VaultEntry.FileEntry(it) }
+                adapter.submitEntries(entries)
+                binding.vaultTitle.text = folderSnapshot?.name
+                    ?: getString(R.string.vault_title)
+                binding.newFolderButton.visibility =
+                    if (folderSnapshot == null) View.VISIBLE else View.GONE
+                binding.cleanupButton.visibility =
+                    if (outsideAll.isNotEmpty()) View.VISIBLE else View.GONE
+                if (outsideAll.isNotEmpty()) {
+                    binding.cleanupButton.text = getString(
+                        R.string.vault_cleanup_outside_count, outsideAll.size
+                    )
+                }
+                binding.playFab.visibility =
+                    if (loaded.any { it.isVideo || it.isAudio }) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
+                binding.vaultEmpty.setText(
+                    if (folderSnapshot == null) R.string.vault_empty
+                    else R.string.vault_empty_folder
                 )
+                binding.vaultEmpty.visibility =
+                    if (entries.isEmpty()) View.VISIBLE else View.GONE
             }
         }
-        items.forEach { entries.add(VaultEntry.FileEntry(it)) }
-        adapter.submitEntries(entries)
-        binding.vaultTitle.text = currentFolder?.name ?: getString(R.string.vault_title)
-        binding.newFolderButton.visibility =
-            if (currentFolder == null) View.VISIBLE else View.GONE
-        binding.vaultEmpty.setText(
-            if (currentFolder == null) R.string.vault_empty else R.string.vault_empty_folder
-        )
-        binding.vaultEmpty.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
     }
 
     // ----- Folders (v2.3) -----
@@ -820,16 +1033,197 @@ class VaultActivity : AppCompatActivity() {
 
     private fun showItemMenu(item: VaultItem, anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menuInflater.inflate(R.menu.vault_item_menu, popup.menu)
+        popup.menu.add(
+            0, 1, 0,
+            if (item.isVideo || item.isAudio) R.string.vault_menu_play
+            else R.string.vault_menu_open
+        )
+        popup.menu.add(0, 2, 1, R.string.vault_menu_share)
+        popup.menu.add(0, 3, 2, R.string.vault_menu_rename)
+        popup.menu.add(0, 4, 3, R.string.vault_menu_properties)
+        popup.menu.add(0, 5, 4, R.string.vault_move_to_folder)
+        popup.menu.add(0, 6, 5, R.string.vault_menu_restore_out)
+        if (item.outsideExists) {
+            popup.menu.add(0, 7, 6, R.string.vault_cleanup_outside)
+        }
+        popup.menu.add(0, 8, 7, R.string.vault_delete)
         popup.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
-                R.id.menu_move -> { showMoveDialog(item); true }
-                R.id.menu_restore -> { restore(item); true }
-                R.id.menu_delete -> { confirmDelete(item); true }
+                1 -> { openItem(item); true }
+                2 -> { shareItem(item); true }
+                3 -> { showRenameDialog(item); true }
+                4 -> { showProperties(item); true }
+                5 -> { showMoveDialog(item); true }
+                6 -> { restore(item); true }
+                7 -> { startCleanup(listOf(item)); true }
+                8 -> { confirmDelete(item); true }
                 else -> false
             }
         }
         popup.show()
+    }
+
+    private fun shareItem(item: VaultItem) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this, packageName + ".fileprovider", item.file
+            )
+            val mime = item.mimeType.ifBlank {
+                VaultMover.mimeForName(item.displayName)
+            }
+            pickerOpen = true
+            startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    },
+                    getString(R.string.vault_share_warn)
+                )
+            )
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.vault_open_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showRenameDialog(item: VaultItem) {
+        val input = EditText(this).apply {
+            setText(item.displayName)
+            setSelection(text.length)
+            setSingleLine()
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_rename_title)
+            .setView(container)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val newName = input.text?.toString()?.trim().orEmpty()
+                if (newName.isNotBlank() && newName != item.displayName) {
+                    val meta = VaultLogic.readMeta(item.file)
+                    val updated = (meta ?: VaultLogic.VaultMeta(
+                        displayName = item.displayName,
+                        mimeType = item.mimeType,
+                        relativePath = "",
+                        sizeBytes = item.file.length(),
+                        sha256 = ""
+                    )).copy(displayName = newName)
+                    VaultLogic.writeMeta(item.file, updated)
+                    Toast.makeText(this, R.string.vault_renamed, Toast.LENGTH_SHORT)
+                        .show()
+                    refresh()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showProperties(item: VaultItem) {
+        val meta = VaultLogic.readMeta(item.file)
+        val date = FormatUtils.date(item.file.lastModified() / 1000)
+        val message = buildString {
+            append(item.displayName).append("\n\n")
+            append("Size: ").append(FormatUtils.fileSize(item.file.length()))
+            append("\nType: ").append(
+                item.mimeType.ifBlank { VaultMover.mimeForName(item.displayName) }
+            )
+            if (date.isNotBlank()) append("\nDate: ").append(date)
+            append("\nPrivacy folder: ").append(
+                currentFolder?.name ?: getString(R.string.vault_main_vault)
+            )
+            if (item.outsideExists) {
+                append("\n\n").append(getString(R.string.vault_outside_exists_warn))
+            }
+            val original = meta?.originalPath.orEmpty()
+            if (original.isNotBlank()) append("\nOriginal: ").append(original)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_properties_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    // ----- v3.6 outside-copy cleanup -----
+
+    private fun startCleanup(targets: List<VaultItem>) {
+        if (targets.isEmpty()) return
+        cleanupPending = targets
+        pickerOpen = true
+        binding.vaultProgress.visibility = View.VISIBLE
+        executor.execute {
+            // v3.7: broken leftover rows (file gone, entry remains)
+            // are removed directly; only real files need consent.
+            val remaining = targets.filter { item ->
+                val meta = VaultLogic.readMeta(item.file)
+                val uri = meta?.let { VaultMover.findOriginalUri(this, it) }
+                !(uri != null && VaultMover.isOrphanOutside(this, uri) &&
+                    VaultMover.cleanupOrphanRow(this, uri))
+            }
+            val uris = remaining.mapNotNull { item ->
+                VaultLogic.readMeta(item.file)?.let { meta ->
+                    VaultMover.findOriginalUri(this, meta)
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (uris.isEmpty()) {
+                    verifyCleanup()
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        val request = MediaStore.createDeleteRequest(
+                            contentResolver, uris
+                        )
+                        cleanupLauncher.launch(
+                            IntentSenderRequest.Builder(request.intentSender).build()
+                        )
+                    } catch (e: Exception) {
+                        binding.vaultProgress.visibility = View.GONE
+                        Toast.makeText(
+                            this, R.string.vault_cleanup_failed, Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } else {
+                    executor.execute {
+                        uris.forEach { uri ->
+                            try {
+                                contentResolver.delete(uri, null, null)
+                            } catch (e: Exception) { }
+                        }
+                        runOnUiThread { verifyCleanup() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyCleanup() {
+        val targets = cleanupPending
+        cleanupPending = emptyList()
+        executor.execute {
+            val stillThere = targets.count { item ->
+                val meta = VaultLogic.readMeta(item.file)
+                meta != null && VaultMover.originalStateForMeta(this, meta) ==
+                    VaultLogic.OriginalState.STILL_EXISTS
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                binding.vaultProgress.visibility = View.GONE
+                Toast.makeText(
+                    this,
+                    if (stillThere == 0) R.string.vault_cleanup_done
+                    else R.string.vault_cleanup_failed,
+                    Toast.LENGTH_LONG
+                ).show()
+                refresh()
+            }
+        }
     }
 
     // ----- Import (v3.0 true move) -----
@@ -848,17 +1242,32 @@ class VaultActivity : AppCompatActivity() {
     private fun restore(item: VaultItem) {
         binding.vaultProgress.visibility = View.VISIBLE
         executor.execute {
-            val ok = VaultMover.restore(this, item.file)
-            if (ok) VaultLogic.deleteVaultFile(item.file)
+            // v3.7: vault copy is deleted ONLY after the restored
+            // file is verified visible in the gallery.
+            val outcome = VaultMover.restoreDetailed(this, item.file)
+            if (outcome.success) VaultLogic.deleteVaultFile(item.file)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 binding.vaultProgress.visibility = View.GONE
                 refresh()
-                Toast.makeText(
-                    this,
-                    if (ok) R.string.vault_restored else R.string.vault_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (outcome.success) {
+                    Toast.makeText(
+                        this,
+                        getString(
+                            R.string.vault_restored_to,
+                            outcome.restoredPath.ifBlank { outcome.restoredName }
+                        ),
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.vault_restore_failed_title)
+                        .setMessage(
+                            VaultLogic.restoreFailureMessageBn(outcome.failure)
+                        )
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
             }
         }
     }

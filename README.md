@@ -26,6 +26,24 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.7** — Video fills the whole screen by default (no empty band on
+  top); Privacy move removes the leftover blank entry outside (picker
+  document URIs resolve to their MediaStore row, orphan rows are
+  cleaned, broken rows are never listed, lists reload when media
+  changes); Restore verifies the file is really visible in the gallery
+  before removing the vault copy and explains failures in Bengali;
+  speed pass (one vault scan per refresh, search debounce, thumbnail
+  failure cache, reload only when MediaStore generation changes).
+- **v3.6** — Privacy gets the home interface (folder rows with red
+  unseen badges, Videos/Photos/Music/Files chips, search, sort, video
+  rows with duration/NEW/3-dot menu, photo grid, play FAB). True-move
+  now verifies the original is really gone after deletion and offers
+  "delete again" in Bengali instead of silently leaving a copy; old
+  copy-hidden files whose original is still in the gallery are flagged
+  with a "বাইরের কপি মুছো" cleanup. Player spacing matched to the
+  reference screenshot (2-line title, HW, tool row, elapsed/seek/
+  remaining, lock/prev/play/next/resize/PiP).
+
 - **v3.5** — Home rows compacted to the preview proportions (60dp rows,
   58x44dp folders, 20dp badge, 38dp chips, 56dp FAB) so about 10 folders
   fit like the reference; seek fix: dragging the seek bar (or swipe /

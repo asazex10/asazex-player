@@ -32,6 +32,12 @@ object ThumbnailLoader {
     // cacheKey -> views waiting for that bitmap (main thread only)
     private val pending = mutableMapOf<String, MutableList<ImageView>>()
 
+    // v3.7 speed: remember failed thumbnails briefly so scrolling
+    // past a broken/orphan entry does not re-decode (and stall) on
+    // every bind. Main thread only.
+    private val failedAt = mutableMapOf<String, Long>()
+    private const val FAILED_TTL_MS = 60_000L
+
     private fun cacheSizeKb(): Int {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
         return (maxKb / 8).coerceIn(8 * 1024, 48 * 1024)
@@ -71,6 +77,13 @@ object ThumbnailLoader {
         val cached = cache.get(cacheKey)
         if (cached != null) {
             imageView.setImageBitmap(cached)
+            return
+        }
+        val failed = failedAt[cacheKey]
+        if (failed != null &&
+            System.currentTimeMillis() - failed < FAILED_TTL_MS
+        ) {
+            imageView.setImageDrawable(null)
             return
         }
         // Layout background is already the placeholder; just clear the
@@ -122,6 +135,11 @@ object ThumbnailLoader {
             }
             if (bitmap != null) cache.put(cacheKey, bitmap)
             mainHandler.post {
+                if (bitmap == null) {
+                    failedAt[cacheKey] = System.currentTimeMillis()
+                } else {
+                    failedAt.remove(cacheKey)
+                }
                 val views = pending.remove(cacheKey).orEmpty()
                 if (bitmap != null) {
                     for (view in views) {

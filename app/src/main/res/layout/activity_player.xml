@@ -75,7 +75,8 @@
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textColor="@color/white"
-                android:textSize="15sp"
+                android:textSize="16sp"
+                android:lineSpacingMultiplier="1.1"
                 android:shadowColor="#CC000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
@@ -120,9 +121,9 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:paddingLeft="8dp"
-                android:paddingTop="8dp"
+                android:paddingTop="10dp"
                 android:paddingRight="8dp"
-                android:paddingBottom="6dp" />
+                android:paddingBottom="8dp" />
         </HorizontalScrollView>
 
         <View
@@ -138,9 +139,9 @@
             android:layout_height="wrap_content"
             android:background="@drawable/bg_scrim_bottom"
             android:orientation="vertical"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="6dp">
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="8dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -154,7 +155,7 @@
                     android:layout_height="wrap_content"
                     android:text="00:00"
                     android:textColor="@color/white"
-                    android:textSize="13sp"
+                    android:textSize="14sp"
                     android:shadowColor="#CC000000"
                     android:shadowDx="0"
                     android:shadowDy="1"
@@ -181,7 +182,7 @@
                     android:layout_height="wrap_content"
                     android:text="-00:00"
                     android:textColor="@color/white"
-                    android:textSize="13sp"
+                    android:textSize="14sp"
                     android:shadowColor="#CC000000"
                     android:shadowDx="0"
                     android:shadowDy="1"
@@ -377,7 +378,7 @@
             android:layout_marginTop="8dp"
             android:text="50%"
             android:textColor="@color/white"
-            android:textSize="13sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
     </LinearLayout>
 

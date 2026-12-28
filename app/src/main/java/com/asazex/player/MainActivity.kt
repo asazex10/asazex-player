@@ -97,6 +97,11 @@ class MainActivity : AppCompatActivity() {
     private var gridMode: Boolean = false
     private var permissionGranted: Boolean = false
     private var loading: Boolean = false
+    // v3.7: MediaStore generation at last load; reload on return only
+    // when media actually changed (Privacy move/restore/delete), so
+    // no stale leftover entry and no full rescan every resume.
+    private var lastMediaGeneration: Long = -1L
+    private var videosLoadedOnce: Boolean = false
     private var cachedFolders: List<VideoFolder> = emptyList()
     private var foldersDirty: Boolean = true
     private var recyclerKey: String = ""
@@ -295,7 +300,18 @@ class MainActivity : AppCompatActivity() {
         // v3.3: returning from the player may have watched a video:
         // its NEW label and the folder badge must drop at once.
         if (allVideos.isNotEmpty()) applyWatched()
-        if (permissionGranted && !loading && allVideos.isNotEmpty()) render()
+        // v3.7: returning from Privacy (move/restore) or another app
+        // must not show a stale list with a leftover entry. Reload
+        // only when the MediaStore generation changed.
+        if (permissionGranted && !loading && videosLoadedOnce) {
+            val generation = VideoRepository.mediaGeneration(this)
+            if (generation >= 0 && generation != lastMediaGeneration) {
+                loadVideos()
+                if (photosLoaded && photoPermissionGranted) loadPhotos()
+            } else if (allVideos.isNotEmpty()) {
+                render()
+            }
+        }
         // Photo viewer deleted/locked a photo: refresh the photo lists.
         if (PhotoViewActivity.photosChanged) {
             PhotoViewActivity.photosChanged = false
@@ -1309,8 +1325,11 @@ class MainActivity : AppCompatActivity() {
             } catch (e: SecurityException) {
                 emptyList()
             }
+            val generation = VideoRepository.mediaGeneration(this)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
+                lastMediaGeneration = generation
+                videosLoadedOnce = true
                 allVideos = videos
                 applyWatched()
                 updateFolderHighlight()

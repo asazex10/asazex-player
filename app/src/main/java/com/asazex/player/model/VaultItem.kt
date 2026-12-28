@@ -8,14 +8,19 @@ data class VaultItem(
     val isVideo: Boolean,
     val isImage: Boolean = false,
     val isAudio: Boolean = false,
-    val mimeType: String = ""
+    val mimeType: String = "",
+    // v3.6 home parity: NEW label, outside-copy warning, duration.
+    val unseen: Boolean = false,
+    val outsideExists: Boolean = false,
+    val durationMs: Long = 0L
 )
 
 /** A user-created folder inside the Privacy Vault (v2.3). */
 data class VaultFolderItem(
     val name: String,
     val dir: File,
-    val fileCount: Int
+    val fileCount: Int,
+    val unseenCount: Int = 0
 )
 
 /** One cell in the vault grid: either a folder or a hidden file. */
