@@ -1,5 +1,6 @@
 package com.asazex.player.ui
 
+import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -59,6 +60,13 @@ class AudioAdapter(
     override fun onBindViewHolder(holder: AudioViewHolder, position: Int) {
         val item = audio[position]
         holder.title.text = item.title
+        val selected = "a${item.id}" in selectedKeys
+        holder.title.setTextColor(
+            Color.parseColor(if (selected) "#4FC3F7" else "#F5F8FB")
+        )
+        holder.itemView.setBackgroundColor(
+            if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
+        )
         holder.subtitle.text = item.artist
         holder.subtitle.visibility =
             if (item.artist.isBlank() || item.artist == "<unknown>") View.GONE else View.VISIBLE

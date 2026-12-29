@@ -11,14 +11,6 @@
     android:paddingEnd="4dp"
     android:paddingBottom="8dp">
 
-    <CheckBox
-        android:id="@+id/selectCheck"
-        android:layout_width="40dp"
-        android:layout_height="48dp"
-        android:clickable="false"
-        android:focusable="false"
-        android:visibility="gone" />
-
     <FrameLayout
         android:layout_width="118dp"
         android:layout_height="66dp">
@@ -31,6 +23,18 @@
             android:contentDescription="@null"
             android:scaleType="centerCrop"
             app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.NSPlayer.Rounded8" />
+        <CheckBox
+            android:id="@+id/selectCheck"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:layout_gravity="top|start"
+            android:layout_margin="4dp"
+            android:background="@drawable/bg_duration"
+            android:button="@drawable/selector_check_circle"
+            android:clickable="false"
+            android:focusable="false"
+            android:visibility="gone" />
+
 
         <TextView
             android:id="@+id/newLabel"

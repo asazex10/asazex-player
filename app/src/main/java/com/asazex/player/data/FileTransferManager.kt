@@ -85,6 +85,17 @@ sealed class TransferDestination {
 
 class FileTransferManager(private val activity: Activity) {
 
+    companion object {
+        private const val FOLDER_CACHE_MS = 60_000L
+
+        @Volatile
+        private var cachedFolders: Pair<Long, List<String>>? = null
+
+        fun invalidateFolderCache() {
+            cachedFolders = null
+        }
+    }
+
     data class CopyOutcome(
         val verified: Boolean,
         val destinationLabel: String = "",
@@ -129,8 +140,22 @@ class FileTransferManager(private val activity: Activity) {
         return names
     }
 
-    /** Distinct gallery folder relative paths (for the picker). */
+    /**
+     * Distinct gallery folder relative paths (for the picker).
+     * v3.9 speed: cached for a minute — the Move/Copy screen opens
+     * instantly on repeat use; the cache is dropped after any paste.
+     */
     fun galleryFolders(): List<String> {
+        val now = System.currentTimeMillis()
+        cachedFolders?.let { (at, folders) ->
+            if (now - at < FOLDER_CACHE_MS) return folders
+        }
+        val folders = scanGalleryFolders()
+        cachedFolders = now to folders
+        return folders
+    }
+
+    private fun scanGalleryFolders(): List<String> {
         val defaults = listOf(
             "Movies", "DCIM/Camera", "Pictures", "Music", "Download",
             "Movies/NSPlayer", "Pictures/NSPlayer", "Music/NSPlayer",
@@ -342,15 +367,49 @@ class FileTransferManager(private val activity: Activity) {
         onBytes: (Long, Long) -> Unit
     ): CopyOutcome {
         val kind = item.kind
-        val relativePath = FileTransferLogic.effectiveRelativePath(
+        val effectivePath = FileTransferLogic.effectiveRelativePath(
             destination.relativePath, kind
         )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return copyToGalleryLegacy(
-                item, relativePath, finalName, replaceExisting,
+                item, effectivePath, finalName, replaceExisting,
                 isCancelled, onBytes
             )
         }
+        // v3.9: try the exact folder the user picked first (a custom
+        // top folder like "Apn" in the reference video); only when
+        // MediaStore refuses that path fall back to the kind's own
+        // top folder. Restore already works this way (v3.7).
+        val exactPath = destination.relativePath.trim('/')
+        val attempts = listOf(exactPath, effectivePath).distinct()
+            .filter { it.isNotBlank() }
+        var lastOutcome: CopyOutcome? = null
+        for ((index, path) in attempts.withIndex()) {
+            val (outcome, insertFailed) = copyToGalleryAt(
+                item, path, finalName, replaceExisting, isCancelled, onBytes
+            )
+            if (outcome.verified || !insertFailed ||
+                index == attempts.lastIndex
+            ) {
+                return outcome
+            }
+            lastOutcome = outcome
+        }
+        return lastOutcome ?: CopyOutcome(
+            false, errorBn = "কপি করা যায়নি: ${item.displayName}"
+        )
+    }
+
+    /** One gallery copy attempt; second value = insert refused. */
+    private fun copyToGalleryAt(
+        item: TransferItem,
+        relativePath: String,
+        finalName: String,
+        replaceExisting: Boolean,
+        isCancelled: () -> Boolean,
+        onBytes: (Long, Long) -> Unit
+    ): Pair<CopyOutcome, Boolean> {
+        val kind = item.kind
         if (replaceExisting) {
             findGalleryFile(relativePath, finalName)?.let { existing ->
                 if (existing != item.galleryUri) {
@@ -388,7 +447,7 @@ class FileTransferManager(private val activity: Activity) {
             null
         } ?: return CopyOutcome(
             false, errorBn = "ওই ফোল্ডারে জায়গা তৈরি করা যায়নি: $relativePath"
-        )
+        ) to true
         val total = sourceSize(item)
         val result = try {
             val input = openSource(item)
@@ -411,7 +470,7 @@ class FileTransferManager(private val activity: Activity) {
                 false,
                 errorBn = if (isCancelled()) "বাতিল করা হয়েছে"
                 else "কপি করা যায়নি: ${item.displayName}"
-            )
+            ) to false
         }
         val (copied, sourceSha) = result
         // Verify the written file by reading it back (size + SHA-256).
@@ -429,7 +488,7 @@ class FileTransferManager(private val activity: Activity) {
             return CopyOutcome(
                 false,
                 errorBn = "কপিটা ঠিকমতো মেলেনি, বাতিল করা হয়েছে: ${item.displayName}"
-            )
+            ) to false
         }
         // Publish: clear IS_PENDING and confirm the row is visible,
         // the same guard Restore uses (v3.7).
@@ -458,11 +517,11 @@ class FileTransferManager(private val activity: Activity) {
             return CopyOutcome(
                 false,
                 errorBn = "ফাইলটা গ্যালারিতে দেখানো যায়নি, বাতিল করা হয়েছে: ${item.displayName}"
-            )
+            ) to false
         }
         return CopyOutcome(
             true, destinationLabel = "$relativePath/$actualName"
-        )
+        ) to false
     }
 
     @Suppress("DEPRECATION")

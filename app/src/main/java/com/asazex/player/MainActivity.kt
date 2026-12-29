@@ -55,10 +55,12 @@ import com.asazex.player.ui.AudioAdapter
 import com.asazex.player.ui.FolderAdapter
 import com.asazex.player.ui.PhotoAdapter
 import com.asazex.player.ui.PhotoFolderAdapter
+import com.asazex.player.ui.MiniAudioBar
 import com.asazex.player.ui.TransferController
 import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.ui.ViewSortDialog
 import com.asazex.player.util.FileTransferLogic
+import com.asazex.player.util.MovePickerLogic
 import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.PerfLog
 import com.asazex.player.util.ThumbnailLoader
@@ -126,6 +128,7 @@ class MainActivity : AppCompatActivity() {
     private var selectionMode: Boolean = false
     private var selectedKeys: Set<String> = emptySet()
     private var visibleTransferItems: Map<String, TransferItem> = emptyMap()
+    private lateinit var miniAudioBar: MiniAudioBar
 
     private val videoAdapter = VideoAdapter(
         onClick = { videos, index -> openPlayer(videos, index) },
@@ -299,6 +302,19 @@ class MainActivity : AppCompatActivity() {
             }
         )
         transferController.attach(binding.root)
+        // v3.9 mini audio bar above the bottom edge / selection bar.
+        miniAudioBar = MiniAudioBar(
+            activity = this,
+            bottomMarginDp = { if (transferController.selectionVisible) 72 else 0 },
+            onVisibilityChanged = { visible ->
+                val params = binding.resumeFab.layoutParams as
+                    android.widget.FrameLayout.LayoutParams
+                params.bottomMargin = ((if (visible) 76 else 16) *
+                    resources.displayMetrics.density).toInt()
+                binding.resumeFab.layoutParams = params
+            }
+        )
+        miniAudioBar.attach(binding.root)
         val prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE)
         gridMode = prefs.getBoolean(KEY_GRID, false)
         sort = Sort.values().getOrElse(prefs.getInt(KEY_SORT, 0)) { Sort.DATE }
@@ -351,6 +367,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::miniAudioBar.isInitialized) miniAudioBar.onResume()
         resumeMap = playbackStore.resumeMap()
         if (::transferController.isInitialized) {
             transferController.refreshPasteBar()
@@ -399,6 +416,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onPause() {
+        if (::miniAudioBar.isInitialized) miniAudioBar.onPause()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -780,17 +802,29 @@ class MainActivity : AppCompatActivity() {
         if (selectionMode) {
             transferController.showSelection(
                 count = selectedKeys.size,
-                onSelectAll = {
-                    selectedKeys = FileTransferLogic.selectAllKeys(
-                        visibleTransferItems.keys.toList()
-                    )
-                    syncSelectionUi()
-                },
-                onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
-                onCut = { copyCutSelected(FileTransferLogic.Mode.CUT) },
-                onClose = { exitSelection() }
+                total = visibleTransferItems.size,
+                actions = TransferController.SelectionActions(
+                    onPlay = { playSelected() },
+                    onInfo = { infoSelected() },
+                    onOverflow = { anchor -> selectionOverflow(anchor) },
+                    onSelectAll = {
+                        selectedKeys = FileTransferLogic.selectAllKeys(
+                            visibleTransferItems.keys.toList()
+                        )
+                        syncSelectionUi()
+                    },
+                    onMove = { copyCutSelected(FileTransferLogic.Mode.CUT) },
+                    onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
+                    onPlaylist = { playlistSelected() },
+                    onLockPrivate = { lockSelectedInPrivate() },
+                    onRename = { renameSelected() },
+                    onDelete = { deleteSelected() },
+                    onClose = { exitSelection() },
+                    renameEnabled = MovePickerLogic.renameEnabled(selectedKeys.size)
+                )
             )
         }
+        if (::miniAudioBar.isInitialized) miniAudioBar.refresh()
     }
 
     private fun copyCutSelected(mode: FileTransferLogic.Mode) {
@@ -800,6 +834,249 @@ class MainActivity : AppCompatActivity() {
         syncAdapterSelection()
         binding.recycler.adapter?.notifyDataSetChanged()
         transferController.startCopyCut(mode, items)
+    }
+
+    // ----- v3.9 selection toolbar actions -----
+
+    private fun selectedVideos(): List<VideoItem> {
+        val byId = allVideos.associateBy { it.id }
+        return visibleTransferItems.keys
+            .filter { it in selectedKeys && it.startsWith("v") }
+            .mapNotNull { byId[it.drop(1).toLongOrNull()] }
+    }
+
+    private fun selectedPhotos(): List<PhotoItem> {
+        val byId = allPhotos.associateBy { it.id }
+        return visibleTransferItems.keys
+            .filter { it in selectedKeys && it.startsWith("p") }
+            .mapNotNull { byId[it.drop(1).toLongOrNull()] }
+    }
+
+    private fun selectedAudio(): List<AudioItem> {
+        val byId = allAudio.associateBy { it.id }
+        return visibleTransferItems.keys
+            .filter { it in selectedKeys && it.startsWith("a") }
+            .mapNotNull { byId[it.drop(1).toLongOrNull()] }
+    }
+
+    private fun playSelected() {
+        val videos = selectedVideos()
+        val audio = selectedAudio()
+        val photos = selectedPhotos()
+        exitSelection()
+        when {
+            videos.isNotEmpty() -> openPlayer(videos, 0)
+            audio.isNotEmpty() -> openAudioPlayer(audio, 0)
+            photos.isNotEmpty() -> openPhotoViewer(photos, 0)
+        }
+    }
+
+    private fun infoSelected() {
+        val videos = selectedVideos()
+        when {
+            selectedKeys.size == 1 && videos.isNotEmpty() ->
+                showProperties(videos.first())
+            selectedKeys.size == 1 && selectedPhotos().isNotEmpty() ->
+                showPhotoProperties(selectedPhotos().first())
+            else -> {
+                val items = selectedKeys.mapNotNull { visibleTransferItems[it] }
+                val totalSize = items.sumOf { it.sizeBytes.coerceAtLeast(0) }
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.properties_title)
+                    .setMessage(
+                        "${items.size}টি ফাইল সিলেক্ট হয়েছে\n" +
+                            "মোট সাইজ: ${FormatUtils.fileSize(totalSize)}"
+                    )
+                    .setPositiveButton(R.string.ok, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun selectionOverflow(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Select all")
+        popup.menu.add(0, 2, 1, "Invert selection")
+        popup.menu.add(0, 3, 2, getString(R.string.menu_share))
+        popup.menu.add(0, 4, 3, getString(R.string.properties_title))
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    selectedKeys = FileTransferLogic.selectAllKeys(
+                        visibleTransferItems.keys.toList()
+                    )
+                    syncSelectionUi()
+                    true
+                }
+                2 -> {
+                    selectedKeys = MovePickerLogic.invertSelection(
+                        selectedKeys, visibleTransferItems.keys.toList()
+                    )
+                    if (selectedKeys.isEmpty()) exitSelection()
+                    else syncSelectionUi()
+                    true
+                }
+                3 -> { shareSelected(); true }
+                4 -> { infoSelected(); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun shareSelected() {
+        val uris = selectedKeys.mapNotNull { visibleTransferItems[it]?.galleryUri }
+        if (uris.isEmpty()) return
+        exitSelection()
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(
+                    Intent.EXTRA_STREAM, ArrayList(uris)
+                )
+            }
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
+    }
+
+    private fun playlistSelected() {
+        val videos = selectedVideos()
+        if (videos.isEmpty()) {
+            Toast.makeText(
+                this, "শুধু ভিডিও প্লেলিস্টে যোগ করা যায়", Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val store = PlaylistStore(this)
+        val playlists = store.playlists()
+        val labels = playlists.map {
+            getString(R.string.playlist_count, it.name, it.videoIds.size)
+        } + getString(R.string.playlist_new)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_add_playlist)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < playlists.size) {
+                    videos.forEach { store.addVideo(playlists[which].name, it.id) }
+                    Toast.makeText(
+                        this,
+                        getString(R.string.playlist_added, playlists[which].name),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    exitSelection()
+                } else {
+                    val input = EditText(this).apply {
+                        hint = getString(R.string.playlist_name_hint)
+                        inputType = InputType.TYPE_CLASS_TEXT
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.playlist_new)
+                        .setView(input)
+                        .setPositiveButton(R.string.ok) { _, _ ->
+                            val name = input.text.toString().trim()
+                            if (name.isNotEmpty()) {
+                                videos.forEach { store.addVideo(name, it.id) }
+                                Toast.makeText(
+                                    this,
+                                    getString(R.string.playlist_added, name),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                exitSelection()
+                            }
+                        }
+                        .setNegativeButton(R.string.cancel, null)
+                        .show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun lockSelectedInPrivate() {
+        val uris = selectedKeys.mapNotNull { visibleTransferItems[it]?.galleryUri }
+        if (uris.isEmpty()) return
+        if (!VaultAccountStore(this).hasAccount) {
+            Toast.makeText(this, R.string.lock_private_no_account, Toast.LENGTH_LONG)
+                .show()
+            startActivity(Intent(this, VaultActivity::class.java))
+            return
+        }
+        exitSelection()
+        val vaultDir = File(filesDir, "vault").apply { mkdirs() }
+        vaultMover.start(uris, vaultDir)
+    }
+
+    private fun renameSelected() {
+        if (!MovePickerLogic.renameEnabled(selectedKeys.size)) return
+        val videos = selectedVideos()
+        if (videos.isNotEmpty()) {
+            exitSelection()
+            showRenameDialog(videos.first())
+            return
+        }
+        val item = selectedKeys.mapNotNull { visibleTransferItems[it] }
+            .firstOrNull() ?: return
+        val input = EditText(this).apply {
+            setText(item.displayName)
+            setSelection(item.displayName.substringBeforeLast('.', item.displayName).length)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.rename_title)
+            .setView(input)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val newName = input.text.toString().trim()
+                val uri = item.galleryUri
+                if (newName.isNotEmpty() && newName != item.displayName && uri != null) {
+                    exitSelection()
+                    executor.execute {
+                        val ok = try {
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                            }
+                            contentResolver.update(uri, values, null, null) > 0
+                        } catch (e: Exception) {
+                            false
+                        }
+                        runOnUiThread {
+                            if (isDestroyed) return@runOnUiThread
+                            Toast.makeText(
+                                this,
+                                if (ok) R.string.renamed else R.string.rename_failed,
+                                Toast.LENGTH_LONG
+                            ).show()
+                            if (ok) {
+                                if (permissionGranted) loadVideos()
+                                if (photosLoaded && photoPermissionGranted) loadPhotos()
+                                if (audioLoaded) loadAudio()
+                            }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteSelected() {
+        val items = selectedKeys.mapNotNull { visibleTransferItems[it] }
+        val uris = items.mapNotNull { it.galleryUri }
+        if (uris.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_delete)
+            .setMessage("${items.size}টি ফাইল মুছে ফেলবেন?")
+            .setPositiveButton(R.string.menu_delete) { _, _ ->
+                pendingTrashIsPhoto = selectedPhotos().isNotEmpty()
+                exitSelection()
+                trashVideos(uris)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     /** Folder the user is looking at now = "পেস্ট এখানে" target. */

@@ -1,6 +1,7 @@
 package com.asazex.player.ui
 
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Handler
@@ -44,6 +45,17 @@ class VaultAdapter(
     private fun bindSelection(check: CheckBox?, item: VaultItem) {
         check?.visibility = if (selectionMode) View.VISIBLE else View.GONE
         check?.isChecked = item.file.absolutePath in selectedKeys
+    }
+
+    /** v3.9 selection: blue-grey row + cyan title. */
+    private fun bindSelectedStyle(holder: RecyclerView.ViewHolder, title: TextView, item: VaultItem) {
+        val selected = item.file.absolutePath in selectedKeys
+        title.setTextColor(
+            Color.parseColor(if (selected) "#4FC3F7" else "#F5F8FB")
+        )
+        holder.itemView.setBackgroundColor(
+            if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
+        )
     }
 
     private var entries: List<VaultEntry> = emptyList()
@@ -132,6 +144,7 @@ class VaultAdapter(
     override fun getItemCount(): Int = entries.size
 
     private fun bindFolder(holder: FolderHolder, folder: VaultFolderItem) {
+        holder.itemView.setBackgroundColor(Color.TRANSPARENT)
         val ctx = holder.itemView.context
         holder.title.text = folder.name
         holder.title.setTextColor(ctx.getColor(R.color.text_primary))
@@ -175,6 +188,7 @@ class VaultAdapter(
         )
         bindThumbAndDuration(item, holder.thumbnail, holder.duration)
         bindSelection(holder.selectCheck, item)
+        bindSelectedStyle(holder, holder.title, item)
         holder.itemView.setOnClickListener {
             if (selectionMode) onToggleSelect(item) else onClick(item)
         }
@@ -189,6 +203,7 @@ class VaultAdapter(
             if (item.unseen && item.isVideo) View.VISIBLE else View.GONE
         bindThumbAndDuration(item, holder.thumbnail, null)
         bindSelection(holder.selectCheck, item)
+        bindSelectedStyle(holder, holder.title, item)
         holder.itemView.setOnClickListener {
             if (selectionMode) onToggleSelect(item) else onClick(item)
         }

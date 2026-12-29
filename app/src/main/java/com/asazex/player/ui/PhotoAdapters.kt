@@ -1,5 +1,6 @@
 package com.asazex.player.ui
 
+import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -129,6 +130,10 @@ class PhotoAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val photo = photos[position]
         holder.gifBadge.visibility = if (photo.isGif) View.VISIBLE else View.GONE
+        val selected = "p${photo.id}" in selectedKeys
+        holder.itemView.setBackgroundColor(
+            if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
+        )
         ThumbnailLoader.loadPhoto(
             holder.itemView.context.contentResolver, photo, holder.thumbnail
         )

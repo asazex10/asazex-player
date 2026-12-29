@@ -1,6 +1,7 @@
 package com.asazex.player.ui
 
 import android.app.Activity
+import android.content.Intent
 import android.content.IntentSender
 import android.graphics.Color
 import android.os.Build
@@ -8,46 +9,67 @@ import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import com.asazex.player.MoveCopyActivity
+import com.asazex.player.R
 import com.asazex.player.data.FileTransferManager
 import com.asazex.player.data.TransferClipboard
 import com.asazex.player.data.TransferDestination
 import com.asazex.player.data.TransferItem
-import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.util.FileTransferLogic
-import com.asazex.player.util.VaultLogic
+import com.asazex.player.util.MovePickerLogic
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * v3.8 Copy/Cut/Paste UI shared by MainActivity (video folders,
- * video list, Photos, Music) and VaultActivity (Privacy):
- *  - selection bar: count + সব সিলেক্ট + কপি + কাট + close,
- *  - paste bar: appears wherever the clipboard has files, with
- *    "পেস্ট এখানে", "ফোল্ডার বেছে পেস্ট" and a clear (✕) button,
- *  - destination picker: gallery folders + Privacy folders +
- *    new-folder choices,
- *  - conflict dialog (নতুন নাম / বাদ দাও / বদলে দাও), progress
- *    dialog with "n of total" + Cancel.
- * All labels Bengali. The paste itself runs on [executor]; a CUT
- * source is deleted only after its copy verified, gallery sources
- * through the system delete consent launched by the host activity.
+ * Copy/Cut/Paste + selection UI shared by MainActivity (video
+ * folders, video list, Photos, Music), VaultActivity (Privacy) and
+ * MoveCopyActivity (the destination screen).
+ *
+ * v3.9 reference-video system: selection mode is a top bar
+ * (X, "1 / 26 Selected", play, info, 3-dot) plus a bottom toolbar
+ * (select-all, Move, Copy, playlist, Lock in Private, Rename,
+ * Delete). Move/Copy open the Move/Copy destination screen
+ * (Phone Storage breadcrumb, CREATE, MOVE HERE/COPY HERE) with a
+ * "Moving items" progress dialog and "1 Item Moved." toast.
+ * The paste bar remains as a fallback when the picker is cancelled.
+ * A CUT source is deleted only after its copy verified, gallery
+ * sources through the system delete consent of the host activity.
  */
 class TransferController(
     private val activity: Activity,
     private val executor: ExecutorService,
     private val launchDeleteConsent: (IntentSender) -> Unit,
     private val currentDestination: () -> TransferDestination?,
-    private val onChanged: () -> Unit
+    private val onChanged: () -> Unit,
+    /** Host hook before the picker opens (Vault: do not auto-lock). */
+    private val onPickerLaunching: () -> Unit = {}
 ) {
+
+    /** Everything the selection top bar + bottom toolbar can do. */
+    data class SelectionActions(
+        val onPlay: () -> Unit,
+        val onInfo: () -> Unit,
+        val onOverflow: (View) -> Unit,
+        val onSelectAll: () -> Unit,
+        val onMove: () -> Unit,
+        val onCopy: () -> Unit,
+        val onPlaylist: () -> Unit,
+        val onLockPrivate: () -> Unit,
+        val onRename: () -> Unit,
+        val onDelete: () -> Unit,
+        val onClose: () -> Unit,
+        val renameEnabled: Boolean = true,
+        val lockPrivateLabel: String = "Private"
+    )
     private val manager = FileTransferManager(activity)
     private val vaultRoot: File get() = File(activity.filesDir, "vault")
 
@@ -56,12 +78,17 @@ class TransferController(
     private var pasteHereButton: TextView? = null
     private var selectionBar: LinearLayout? = null
     private var selectionLabel: TextView? = null
+    private var selectionBottom: LinearLayout? = null
 
     private val cancelFlag = AtomicBoolean(false)
     private var pasting = false
     // CUT gallery sources waiting for the system consent result.
     private var pendingConsentItems: List<TransferItem> = emptyList()
     private var pendingSummary: String = ""
+    private var pendingVerified: Int = 0
+    private var pendingClean: Boolean = false
+    private var pendingMxStyle: Boolean = false
+    private var pendingOnFinished: ((Boolean) -> Unit)? = null
 
     private fun dp(value: Int): Int =
         (value * activity.resources.displayMetrics.density).toInt()
@@ -115,11 +142,12 @@ class TransferController(
         root.addView(paste)
         pasteBar = paste
 
+        // v3.9 selection top bar: X, "1 / 26 Selected", play, info, 3-dot.
         val selection = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#123A5F"))
-            setPadding(dp(12), dp(4), dp(4), dp(4))
+            setBackgroundColor(Color.parseColor("#101A28"))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -129,7 +157,7 @@ class TransferController(
         }
         selectionLabel = TextView(activity).apply {
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 17f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
@@ -138,32 +166,102 @@ class TransferController(
         selection.addView(selectionLabel)
         root.addView(selection)
         selectionBar = selection
+
+        // v3.9 selection bottom toolbar.
+        val bottom = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#101A28"))
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+        root.addView(bottom)
+        selectionBottom = bottom
         refreshPasteBar()
     }
 
     // ----- Selection bar -----
 
-    fun showSelection(
-        count: Int,
-        onSelectAll: () -> Unit,
-        onCopy: () -> Unit,
-        onCut: () -> Unit,
-        onClose: () -> Unit
-    ) {
+    private fun iconButton(
+        iconRes: Int,
+        label: String?,
+        enabled: Boolean = true,
+        onClick: (View) -> Unit
+    ): LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        isClickable = enabled
+        isFocusable = enabled
+        alpha = if (enabled) 1f else 0.35f
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        addView(ImageView(activity).apply {
+            setImageResource(iconRes)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+        })
+        if (label != null) {
+            addView(TextView(activity).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 10f
+                gravity = Gravity.CENTER
+                maxLines = 1
+            })
+        }
+        if (enabled) setOnClickListener { onClick(it) }
+    }
+
+    fun showSelection(count: Int, total: Int, actions: SelectionActions) {
         val bar = selectionBar ?: return
-        // Rebuild buttons each time so callbacks stay current.
-        while (bar.childCount > 1) bar.removeViewAt(1)
-        selectionLabel?.text = "${count}টি সিলেক্ট হয়েছে"
-        bar.addView(barButton("সব সিলেক্ট") { onSelectAll() })
-        bar.addView(barButton("কপি") { onCopy() })
-        bar.addView(barButton("কাট") { onCut() })
-        bar.addView(barButton("✕") { onClose() })
+        val bottom = selectionBottom ?: return
+        bar.removeAllViews()
+        bar.addView(iconButton(R.drawable.ic_close, null) { actions.onClose() })
+        selectionLabel?.text = MovePickerLogic.selectionTitle(count, total)
+        selectionLabel?.let { label ->
+            (label.parent as? android.view.ViewGroup)?.removeView(label)
+            bar.addView(label)
+        }
+        bar.addView(iconButton(R.drawable.ic_play, null) { actions.onPlay() })
+        bar.addView(iconButton(R.drawable.ic_info, null) { actions.onInfo() })
+        bar.addView(
+            iconButton(R.drawable.ic_more_vert, null) { anchor ->
+                actions.onOverflow(anchor)
+            }
+        )
         bar.visibility = View.VISIBLE
+
+        bottom.removeAllViews()
+        val tools: List<LinearLayout> = listOf(
+            iconButton(R.drawable.ic_select_all, "All") { actions.onSelectAll() },
+            iconButton(R.drawable.ic_move_arrows, "Move") { actions.onMove() },
+            iconButton(R.drawable.ic_copy_pages, "Copy") { actions.onCopy() },
+            iconButton(R.drawable.ic_playlist, "Playlist") { actions.onPlaylist() },
+            iconButton(R.drawable.ic_tag_private, actions.lockPrivateLabel) {
+                actions.onLockPrivate()
+            },
+            iconButton(
+                R.drawable.ic_rename, "Rename",
+                enabled = actions.renameEnabled
+            ) { actions.onRename() },
+            iconButton(R.drawable.ic_delete, "Delete") { actions.onDelete() }
+        )
+        tools.forEach { tool ->
+            tool.layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+            bottom.addView(tool)
+        }
+        bottom.visibility = View.VISIBLE
         pasteBar?.visibility = View.GONE
     }
 
     fun hideSelection() {
         selectionBar?.visibility = View.GONE
+        selectionBottom?.visibility = View.GONE
         refreshPasteBar()
     }
 
@@ -179,11 +277,24 @@ class TransferController(
         }
         TransferClipboard.set(mode, items)
         hideSelection()
-        refreshPasteBar()
-        val verb = if (mode == FileTransferLogic.Mode.COPY) "কপি" else "কাট"
-        toast(
-            "${items.size}টি ফাইল $verb করা হয়েছে। " +
-                "যে ফোল্ডারে রাখতে চান সেখানে গিয়ে পেস্ট চাপুন।"
+        openPicker()
+    }
+
+    /** Open the Move/Copy destination screen for the clipboard. */
+    fun openPicker() {
+        if (!TransferClipboard.hasItems) return
+        val items = TransferClipboard.items
+        val sourceLabel = currentDestination()?.label
+            ?: MovePickerLogic.sourceLabel(
+                items.map { it.relativePath },
+                fromVault = items.any { it.isVault },
+                fallback = MovePickerLogic.ROOT_LABEL
+            )
+        onPickerLaunching()
+        activity.startActivity(
+            Intent(activity, MoveCopyActivity::class.java).apply {
+                putExtra(MoveCopyActivity.EXTRA_SOURCE_LABEL, sourceLabel)
+            }
         )
     }
 
@@ -208,152 +319,24 @@ class TransferController(
 
     // ----- Destination picker -----
 
-    fun showDestinationPicker() {
-        if (!TransferClipboard.hasItems) return
-        val loading = AlertDialog.Builder(activity)
-            .setTitle("কোথায় পেস্ট করবেন?")
-            .setMessage("ফোল্ডারের তালিকা আসছে…")
-            .setNegativeButton("বাতিল", null)
-            .create()
-        loading.show()
-        executor.execute {
-            val gallery = manager.galleryFolders()
-            val vaultFolders = if (VaultAccountStore(activity).hasAccount) {
-                VaultLogic.listFolders(vaultRoot)
-            } else {
-                emptyList()
-            }
-            val hasVaultAccount = VaultAccountStore(activity).hasAccount
-            activity.runOnUiThread {
-                if (activity.isDestroyed) return@runOnUiThread
-                loading.dismiss()
-                val labels = mutableListOf<String>()
-                val actions = mutableListOf<() -> Unit>()
-                gallery.forEach { path ->
-                    labels.add("📁 $path")
-                    actions.add {
-                        pasteTo(
-                            TransferDestination.Gallery(
-                                path, path.substringAfterLast('/')
-                            )
-                        )
-                    }
-                }
-                if (hasVaultAccount) {
-                    labels.add("🔒 Privacy (মূল ফোল্ডার)")
-                    actions.add {
-                        pasteTo(
-                            TransferDestination.Vault(
-                                vaultRoot.apply { mkdirs() }, "Privacy"
-                            )
-                        )
-                    }
-                    vaultFolders.forEach { folder ->
-                        labels.add("🔒 Privacy / ${folder.name}")
-                        actions.add {
-                            pasteTo(
-                                TransferDestination.Vault(
-                                    folder.dir, "Privacy/${folder.name}"
-                                )
-                            )
-                        }
-                    }
-                } else {
-                    labels.add("🔒 Privacy (আগে অ্যাকাউন্ট খুলুন)")
-                    actions.add {
-                        toast("আগে Privacy খুলে অ্যাকাউন্ট তৈরি করুন, তারপর এখানে পেস্ট করা যাবে।")
-                    }
-                }
-                labels.add("➕ গ্যালারিতে নতুন ফোল্ডার")
-                actions.add { showNewGalleryFolderDialog() }
-                if (hasVaultAccount) {
-                    labels.add("➕ Privacy-তে নতুন ফোল্ডার")
-                    actions.add { showNewVaultFolderDialog() }
-                }
-                AlertDialog.Builder(activity)
-                    .setTitle("কোথায় পেস্ট করবেন?")
-                    .setItems(labels.toTypedArray()) { _, which ->
-                        actions[which]()
-                    }
-                    .setNegativeButton("বাতিল", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun showNewGalleryFolderDialog() {
-        val bases = listOf("Movies", "Pictures", "Music", "Download", "DCIM")
-        AlertDialog.Builder(activity)
-            .setTitle("নতুন ফোল্ডার কোথায় হবে?")
-            .setItems(bases.toTypedArray()) { _, which ->
-                val input = EditText(activity).apply {
-                    hint = "ফোল্ডারের নাম"
-                    setSingleLine()
-                }
-                AlertDialog.Builder(activity)
-                    .setTitle("নতুন ফোল্ডারের নাম")
-                    .setView(input)
-                    .setPositiveButton("পেস্ট করো") { _, _ ->
-                        val name = VaultLogic.sanitizeFolderName(
-                            input.text?.toString()
-                        )
-                        if (name == null) {
-                            toast("ফোল্ডারের নাম ঠিক নয়")
-                        } else {
-                            pasteTo(
-                                TransferDestination.Gallery(
-                                    "${bases[which]}/$name", name
-                                )
-                            )
-                        }
-                    }
-                    .setNegativeButton("বাতিল", null)
-                    .show()
-            }
-            .setNegativeButton("বাতিল", null)
-            .show()
-    }
-
-    private fun showNewVaultFolderDialog() {
-        val input = EditText(activity).apply {
-            hint = "ফোল্ডারের নাম"
-            setSingleLine()
-        }
-        AlertDialog.Builder(activity)
-            .setTitle("Privacy-তে নতুন ফোল্ডার")
-            .setView(input)
-            .setPositiveButton("পেস্ট করো") { _, _ ->
-                when (val result = VaultLogic.createFolder(
-                    vaultRoot, input.text?.toString()
-                )) {
-                    is VaultLogic.FolderResult.Ok -> pasteTo(
-                        TransferDestination.Vault(
-                            result.folder.dir, "Privacy/${result.folder.name}"
-                        )
-                    )
-                    VaultLogic.FolderResult.Duplicate -> {
-                        val name = VaultLogic.sanitizeFolderName(
-                            input.text?.toString()
-                        )
-                        if (name != null) {
-                            pasteTo(
-                                TransferDestination.Vault(
-                                    VaultLogic.folderDir(vaultRoot, name),
-                                    "Privacy/$name"
-                                )
-                            )
-                        }
-                    }
-                    else -> toast("ফোল্ডারের নাম ঠিক নয়")
-                }
-            }
-            .setNegativeButton("বাতিল", null)
-            .show()
-    }
+    /** v3.9: the destination choice is the Move/Copy screen. */
+    fun showDestinationPicker() = openPicker()
 
     // ----- Paste -----
 
-    fun pasteTo(destination: TransferDestination) {
+    /**
+     * Paste the clipboard into [destination]. [mxStyle] shows the
+     * reference dialog ("Moving items", green bar, %) and the
+     * "1 Item Moved." toast on a clean finish; anything partial or
+     * failed still gets the honest Bengali summary dialog.
+     * [onFinished] receives true only on that clean finish.
+     */
+    fun pasteTo(
+        destination: TransferDestination,
+        mxStyle: Boolean = false,
+        sourceLabel: String = "",
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
         if (pasting || !TransferClipboard.hasItems) return
         val mode = TransferClipboard.mode ?: return
         val items = TransferClipboard.items
@@ -367,22 +350,50 @@ class TransferController(
 
         val progressBar = ProgressBar(
             activity, null, android.R.attr.progressBarStyleHorizontal
-        ).apply { max = 100 }
-        val progressLabel = TextView(activity).apply { textSize = 15f }
+        ).apply {
+            max = 100
+            if (mxStyle) {
+                progressDrawable = activity.getDrawable(R.drawable.progress_move)
+            }
+        }
+        val progressLabel = TextView(activity).apply {
+            textSize = 15f
+            if (mxStyle) {
+                text = MovePickerLogic.progressMessage(
+                    mode, items.size,
+                    sourceLabel.ifBlank { MovePickerLogic.ROOT_LABEL },
+                    destination.label
+                )
+            }
+        }
+        val percentLabel = TextView(activity).apply {
+            textSize = 14f
+            gravity = Gravity.END
+            text = "0%"
+            visibility = if (mxStyle) View.VISIBLE else View.GONE
+        }
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(4))
             addView(progressLabel)
             addView(progressBar)
+            addView(percentLabel)
         }
         val dialog = AlertDialog.Builder(activity)
             .setTitle(
-                if (mode == FileTransferLogic.Mode.COPY) "কপি হচ্ছে…"
-                else "সরানো হচ্ছে (কাট-পেস্ট)…"
+                if (mxStyle) {
+                    MovePickerLogic.progressTitle(mode)
+                } else if (mode == FileTransferLogic.Mode.COPY) {
+                    "কপি হচ্ছে…"
+                } else {
+                    "সরানো হচ্ছে (কাট-পেস্ট)…"
+                }
             )
             .setView(container)
             .setCancelable(false)
-            .setNegativeButton("বাতিল") { _, _ -> cancelFlag.set(true) }
+            .setNegativeButton(if (mxStyle) "Cancel" else "বাতিল") { _, _ ->
+                cancelFlag.set(true)
+            }
             .create()
         dialog.show()
 
@@ -399,9 +410,11 @@ class TransferController(
 
             for ((index, item) in items.withIndex()) {
                 if (!FileTransferLogic.canContinue(cancelFlag.get())) break
-                activity.runOnUiThread {
-                    progressLabel.text =
-                        "পেস্ট হচ্ছে ${index + 1}/${items.size}: ${item.displayName}"
+                if (!mxStyle) {
+                    activity.runOnUiThread {
+                        progressLabel.text =
+                            "পেস্ট হচ্ছে ${index + 1}/${items.size}: ${item.displayName}"
+                    }
                 }
                 // CUT into the same folder: file is already there;
                 // copying would only make a duplicate.
@@ -438,8 +451,11 @@ class TransferController(
                 ) { copied, _ ->
                     val overall = itemBytesBase + copied
                     activity.runOnUiThread {
-                        progressBar.progress =
-                            FileTransferLogic.progressPercent(overall, totalBytes)
+                        val percent = FileTransferLogic.progressPercent(
+                            overall, totalBytes
+                        )
+                        progressBar.progress = percent
+                        percentLabel.text = "$percent%"
                     }
                 }
                 if (outcome.verified) {
@@ -465,11 +481,16 @@ class TransferController(
                 ) && !isSameFolder(item, destination)
             }
             var vaultDeleted = 0
+            var vaultDeleteFailed = 0
             val galleryToDelete = mutableListOf<TransferItem>()
             if (mode == FileTransferLogic.Mode.CUT && !cancelled) {
                 deletable.forEach { item ->
                     if (item.isVault) {
-                        if (manager.deleteVaultSource(item)) vaultDeleted++
+                        if (manager.deleteVaultSource(item)) {
+                            vaultDeleted++
+                        } else {
+                            vaultDeleteFailed++
+                        }
                     } else {
                         galleryToDelete.add(item)
                     }
@@ -498,6 +519,9 @@ class TransferController(
                 }
             }
 
+            val cleanSoFar = !cancelled && verifiedItems.isNotEmpty() &&
+                skipped == 0 && failed == 0 && errors.isEmpty() &&
+                vaultDeleteFailed == 0
             activity.runOnUiThread {
                 if (activity.isDestroyed) return@runOnUiThread
                 dialog.dismiss()
@@ -509,6 +533,10 @@ class TransferController(
                     // System consent deletes the gallery originals.
                     pendingConsentItems = galleryToDelete
                     pendingSummary = summary
+                    pendingVerified = verifiedItems.size
+                    pendingClean = cleanSoFar
+                    pendingMxStyle = mxStyle
+                    pendingOnFinished = onFinished
                     try {
                         val request = MediaStore.createDeleteRequest(
                             activity.contentResolver,
@@ -518,7 +546,9 @@ class TransferController(
                     } catch (e: Exception) {
                         finishPaste(
                             summary + "\nআসল ফাইল মোছা যায়নি — দুই জায়গাতেই আছে।",
-                            mode, cancelled
+                            mode, cancelled, verifiedItems.size,
+                            clean = false, mxStyle = mxStyle,
+                            onFinished = onFinished
                         )
                     }
                 } else if (mode == FileTransferLogic.Mode.CUT && !cancelled &&
@@ -536,11 +566,21 @@ class TransferController(
                             } else {
                                 ""
                             }
-                            finishPaste(summary + extra, mode, cancelled)
+                            finishPaste(
+                                summary + extra, mode, cancelled,
+                                verifiedItems.size,
+                                clean = cleanSoFar &&
+                                    deleted == galleryToDelete.size,
+                                mxStyle = mxStyle, onFinished = onFinished
+                            )
                         }
                     }
                 } else {
-                    finishPaste(summary, mode, cancelled)
+                    finishPaste(
+                        summary, mode, cancelled, verifiedItems.size,
+                        clean = cleanSoFar, mxStyle = mxStyle,
+                        onFinished = onFinished
+                    )
                 }
             }
         }
@@ -563,8 +603,16 @@ class TransferController(
     fun onDeleteConsentResult(granted: Boolean) {
         val items = pendingConsentItems
         val summary = pendingSummary
+        val verified = pendingVerified
+        val clean = pendingClean && granted
+        val mxStyle = pendingMxStyle
+        val onFinished = pendingOnFinished
         pendingConsentItems = emptyList()
         pendingSummary = ""
+        pendingVerified = 0
+        pendingClean = false
+        pendingMxStyle = false
+        pendingOnFinished = null
         if (items.isEmpty()) return
         val message = if (granted) {
             summary
@@ -572,13 +620,21 @@ class TransferController(
             summary + "\nআসল ফাইল মোছার অনুমতি দেওয়া হয়নি — " +
                 "ফাইল দুই জায়গাতেই আছে, কিছু হারায়নি।"
         }
-        finishPaste(message, FileTransferLogic.Mode.CUT, cancelled = false)
+        finishPaste(
+            message, FileTransferLogic.Mode.CUT, cancelled = false,
+            verifiedCount = verified, clean = clean,
+            mxStyle = mxStyle, onFinished = onFinished
+        )
     }
 
     private fun finishPaste(
         summary: String,
         mode: FileTransferLogic.Mode,
-        cancelled: Boolean
+        cancelled: Boolean,
+        verifiedCount: Int = 0,
+        clean: Boolean = false,
+        mxStyle: Boolean = false,
+        onFinished: ((Boolean) -> Unit)? = null
     ) {
         pasting = false
         // COPY keeps the clipboard (paste again elsewhere); CUT and
@@ -587,13 +643,26 @@ class TransferController(
         if (mode == FileTransferLogic.Mode.CUT || cancelled) {
             TransferClipboard.clear()
         }
+        FileTransferManager.invalidateFolderCache()
         refreshPasteBar()
         onChanged()
-        AlertDialog.Builder(activity)
-            .setTitle("হয়ে গেছে")
-            .setMessage(summary)
-            .setPositiveButton("ঠিক আছে", null)
-            .show()
+        if (mxStyle && clean) {
+            // Reference finish: "1 Item Moved." / "1 Item Copied."
+            Toast.makeText(
+                activity, MovePickerLogic.doneToast(mode, verifiedCount),
+                Toast.LENGTH_SHORT
+            ).show()
+            onFinished?.invoke(true)
+        } else {
+            AlertDialog.Builder(activity)
+                .setTitle("হয়ে গেছে")
+                .setMessage(summary)
+                .setPositiveButton("ঠিক আছে") { _, _ ->
+                    onFinished?.invoke(clean)
+                }
+                .setOnCancelListener { onFinished?.invoke(clean) }
+                .show()
+        }
     }
 
     /** Conflict dialog from the paste thread; blocks until answered. */

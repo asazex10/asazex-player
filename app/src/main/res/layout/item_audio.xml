@@ -11,14 +11,6 @@
     android:paddingEnd="12dp"
     android:paddingBottom="6dp">
 
-    <CheckBox
-        android:id="@+id/selectCheck"
-        android:layout_width="40dp"
-        android:layout_height="48dp"
-        android:clickable="false"
-        android:focusable="false"
-        android:visibility="gone" />
-
     <FrameLayout
         android:layout_width="52dp"
         android:layout_height="52dp">
@@ -39,6 +31,17 @@
             android:layout_gravity="center"
             android:contentDescription="@null"
             android:src="@drawable/ic_chip_music" />
+        <CheckBox
+            android:id="@+id/selectCheck"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="top|start"
+            android:background="@drawable/bg_duration"
+            android:button="@drawable/selector_check_circle"
+            android:clickable="false"
+            android:focusable="false"
+            android:visibility="gone" />
+
     </FrameLayout>
 
     <LinearLayout

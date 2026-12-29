@@ -72,6 +72,12 @@
         <activity
             android:name=".AudioPlayerActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop" />
+
+        <!-- v3.9 Move/Copy destination screen -->
+        <activity
+            android:name=".MoveCopyActivity"
             android:exported="false" />
 
         <activity

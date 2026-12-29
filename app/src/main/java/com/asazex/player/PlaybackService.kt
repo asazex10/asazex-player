@@ -334,6 +334,11 @@ object PlaybackHub {
         fun seekBy(deltaMs: Long)
         fun close()
         fun snapshot(): Snapshot?
+
+        /** v3.9 mini audio bar queue (audio controller only). */
+        fun queueTitles(): List<String> = emptyList()
+        fun queueIndex(): Int = -1
+        fun playQueueIndex(index: Int) = Unit
     }
 
     data class Snapshot(
@@ -346,7 +351,9 @@ object PlaybackHub {
         val speed: Float,
         val hasPrevious: Boolean,
         val hasNext: Boolean,
-        val artwork: Bitmap?
+        val artwork: Bitmap?,
+        /** v3.9: true only for the audio player (mini bar gate). */
+        val isAudio: Boolean = false
     )
 
     @Volatile

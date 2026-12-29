@@ -1,5 +1,6 @@
 package com.asazex.player.ui
 
+import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -78,11 +79,18 @@ class VideoAdapter(
         val video = videos[position]
         val context = holder.itemView.context
         holder.title.text = video.title
-        holder.title.setTextColor(holder.titleColor)
+        // v3.9 selection: blue-grey row, cyan title, check on thumb.
+        val selected = "v${video.id}" in selectedKeys
+        holder.title.setTextColor(
+            if (selected) Color.parseColor("#4FC3F7") else holder.titleColor
+        )
+        holder.itemView.setBackgroundColor(
+            if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
+        )
         holder.duration.text = video.durationText
         holder.duration.visibility = if (showDuration) View.VISIBLE else View.GONE
         holder.newLabel.visibility =
-            if (showNewLabel && video.isNew) {
+            if (showNewLabel && video.isNew && !selectionMode) {
                 View.VISIBLE
             } else {
                 View.GONE

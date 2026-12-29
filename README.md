@@ -26,6 +26,21 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.9** — Reference-video system: selection mode with top bar
+  (X, "1 / 26 Selected", play, info, 3-dot with Select all / Invert /
+  Share / Properties) and bottom toolbar (select-all, Move, Copy,
+  Add to Playlist, Lock in Private / Restore in Privacy, Rename,
+  Delete); selected rows highlighted blue-grey with a check circle
+  on the thumbnail and a cyan title. Move/Copy open a destination
+  screen (Move/Copy title, "1 item selected" strip, Phone Storage
+  breadcrumb into sub-folders, folder rows with sub-folder counts,
+  "No Folders" empty state, CREATE new folder, blue MOVE HERE /
+  COPY HERE button, Privacy as a top-level entry) with a "Moving
+  items" progress dialog (green bar, %, Cancel) and "1 Item Moved."
+  toast; verified copy and CUT-source rules unchanged. Mini audio
+  bar at the bottom while music plays in the background (artwork,
+  "Title - Artist", play/pause, playlist queue, tap opens the
+  player, swipe/✕ stops). Folder-picker list cached for speed.
 - **v3.8** — Copy / Cut / Paste everywhere (video folders + list,
   Photos, Music, Privacy): long-press multi-select with checkmarks,
   Select All and a count bar, single-file Copy/Cut in each item's

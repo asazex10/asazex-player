@@ -41,9 +41,11 @@ import com.asazex.player.databinding.ActivityVaultBinding
 import com.asazex.player.model.VaultEntry
 import com.asazex.player.model.VaultFolderItem
 import com.asazex.player.model.VaultItem
+import com.asazex.player.ui.MiniAudioBar
 import com.asazex.player.ui.TransferController
 import com.asazex.player.ui.VaultAdapter
 import com.asazex.player.util.FileTransferLogic
+import com.asazex.player.util.MovePickerLogic
 import com.asazex.player.util.PerfLog
 import com.asazex.player.util.PinLogic
 import com.asazex.player.util.VaultLogic
@@ -94,6 +96,7 @@ class VaultActivity : AppCompatActivity() {
     private lateinit var transferController: TransferController
     private var selectionMode: Boolean = false
     private var selectedKeys: Set<String> = emptySet()
+    private lateinit var miniAudioBar: MiniAudioBar
     // v3.8 speed: outside-copy state cache (path -> checkedAt to
     // exists). Checking it queries MediaStore per file; doing that
     // on every refresh/search made Privacy very slow.
@@ -184,10 +187,19 @@ class VaultActivity : AppCompatActivity() {
             onChanged = {
                 outsideCache.clear()
                 refresh()
-            }
+            },
+            // Opening the Move/Copy screen must not auto-lock Privacy.
+            onPickerLaunching = { pickerOpen = true }
         )
         transferController.attach(binding.root)
         transferController.hidePasteBar()
+        // v3.9 mini audio bar (Privacy audio shows a generic title).
+        miniAudioBar = MiniAudioBar(
+            activity = this,
+            bottomMarginDp = { if (transferController.selectionVisible) 72 else 0 },
+            visibleGate = { unlocked }
+        )
+        miniAudioBar.attach(binding.root)
 
         binding.vaultRecycler.layoutManager = LinearLayoutManager(this)
         binding.vaultRecycler.adapter = adapter
@@ -242,6 +254,11 @@ class VaultActivity : AppCompatActivity() {
         if (!pickerOpen && unlocked) lock()
     }
 
+    override fun onPause() {
+        if (::miniAudioBar.isInitialized) miniAudioBar.onPause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
         executor.shutdown()
         super.onDestroy()
@@ -252,6 +269,7 @@ class VaultActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         pickerOpen = false
+        if (::miniAudioBar.isInitialized) miniAudioBar.onResume()
         // v3.6: NEW label / folder badge drop after watching in player.
         if (unlocked) refresh()
     }
@@ -796,28 +814,169 @@ class VaultActivity : AppCompatActivity() {
         if (selectionMode) {
             transferController.showSelection(
                 count = selectedKeys.size,
-                onSelectAll = {
-                    selectedKeys = FileTransferLogic.selectAllKeys(
-                        items.map { it.file.absolutePath }
-                    )
-                    syncSelectionUi()
-                },
-                onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
-                onCut = { copyCutSelected(FileTransferLogic.Mode.CUT) },
-                onClose = { exitSelection() }
+                total = items.size,
+                actions = TransferController.SelectionActions(
+                    onPlay = {
+                        val first = selectedVaultItems().firstOrNull()
+                        exitSelection()
+                        if (first != null) openItem(first)
+                    },
+                    onInfo = { infoSelected() },
+                    onOverflow = { anchor -> selectionOverflow(anchor) },
+                    onSelectAll = {
+                        selectedKeys = FileTransferLogic.selectAllKeys(
+                            items.map { it.file.absolutePath }
+                        )
+                        syncSelectionUi()
+                    },
+                    onMove = { copyCutSelected(FileTransferLogic.Mode.CUT) },
+                    onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
+                    onPlaylist = {
+                        Toast.makeText(
+                            this,
+                            "Privacy-র ফাইল প্লেলিস্টে যোগ করা যায় না",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    onLockPrivate = { restoreSelected() },
+                    onRename = {
+                        val first = selectedVaultItems().firstOrNull()
+                        if (first != null &&
+                            MovePickerLogic.renameEnabled(selectedKeys.size)
+                        ) {
+                            exitSelection()
+                            showRenameDialog(first)
+                        }
+                    },
+                    onDelete = { deleteSelected() },
+                    onClose = { exitSelection() },
+                    renameEnabled = MovePickerLogic.renameEnabled(selectedKeys.size),
+                    lockPrivateLabel = "Restore"
+                )
             )
         }
+        if (::miniAudioBar.isInitialized) miniAudioBar.refresh()
     }
 
     private fun copyCutSelected(mode: FileTransferLogic.Mode) {
-        val chosen = items.filter { it.file.absolutePath in selectedKeys }
-            .map { vaultTransferItem(it) }
+        val chosen = selectedVaultItems().map { vaultTransferItem(it) }
         selectionMode = false
         selectedKeys = emptySet()
         adapter.selectionMode = false
         adapter.selectedKeys = emptySet()
         adapter.notifyDataSetChanged()
         transferController.startCopyCut(mode, chosen)
+    }
+
+    // ----- v3.9 selection toolbar actions (Privacy) -----
+
+    private fun selectedVaultItems(): List<VaultItem> =
+        items.filter { it.file.absolutePath in selectedKeys }
+
+    private fun infoSelected() {
+        val chosen = selectedVaultItems()
+        if (chosen.size == 1) {
+            showProperties(chosen.first())
+            return
+        }
+        val totalSize = chosen.sumOf { it.sizeBytes.coerceAtLeast(0) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_properties_title)
+            .setMessage(
+                "${chosen.size}টি ফাইল সিলেক্ট হয়েছে\n" +
+                    "মোট সাইজ: ${FormatUtils.fileSize(totalSize)}"
+            )
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
+    private fun selectionOverflow(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Select all")
+        popup.menu.add(0, 2, 1, "Invert selection")
+        popup.menu.add(0, 3, 2, getString(R.string.vault_menu_share))
+        popup.menu.add(0, 4, 3, getString(R.string.vault_properties_title))
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    selectedKeys = FileTransferLogic.selectAllKeys(
+                        items.map { it.file.absolutePath }
+                    )
+                    syncSelectionUi()
+                    true
+                }
+                2 -> {
+                    selectedKeys = MovePickerLogic.invertSelection(
+                        selectedKeys, items.map { it.file.absolutePath }
+                    )
+                    if (selectedKeys.isEmpty()) exitSelection()
+                    else syncSelectionUi()
+                    true
+                }
+                3 -> {
+                    val first = selectedVaultItems().firstOrNull()
+                    exitSelection()
+                    if (first != null) shareItem(first)
+                    true
+                }
+                4 -> { infoSelected(); true }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    /** Tag/Private toolbar slot inside Privacy = restore to gallery. */
+    private fun restoreSelected() {
+        val chosen = selectedVaultItems()
+        if (chosen.isEmpty()) return
+        exitSelection()
+        binding.vaultProgress.visibility = View.VISIBLE
+        executor.execute {
+            var restored = 0
+            var failed = 0
+            chosen.forEach { item ->
+                val outcome = VaultMover.restoreDetailed(this, item.file)
+                if (outcome.success) {
+                    VaultLogic.deleteVaultFile(item.file)
+                    restored++
+                } else {
+                    failed++
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                binding.vaultProgress.visibility = View.GONE
+                refresh()
+                Toast.makeText(
+                    this,
+                    if (failed == 0) {
+                        "${restored}টি ফাইল গ্যালারিতে ফিরে গেছে"
+                    } else {
+                        "${restored}টি ফিরেছে, ${failed}টি ফেরানো যায়নি — " +
+                            "সেগুলো Privacy-তেই আছে"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun deleteSelected() {
+        val chosen = selectedVaultItems()
+        if (chosen.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.vault_delete_title)
+            .setMessage("${chosen.size}টি ফাইল Privacy থেকে মুছে ফেলবেন?")
+            .setPositiveButton(R.string.vault_delete) { _, _ ->
+                exitSelection()
+                chosen.forEach { VaultLogic.deleteVaultFile(it.file) }
+                refresh()
+                Toast.makeText(this, R.string.vault_deleted, Toast.LENGTH_SHORT)
+                    .show()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     // ----- Vault contents -----

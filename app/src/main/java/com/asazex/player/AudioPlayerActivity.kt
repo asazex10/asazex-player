@@ -139,8 +139,23 @@ class AudioPlayerActivity : AppCompatActivity() {
                 hasPrevious = uris.size > 1,
                 hasNext = uris.size > 1,
                 // Privacy audio: no artwork/name leak on lock screen.
-                artwork = if (isVault) null else artwork
+                artwork = if (isVault) null else artwork,
+                isAudio = true
             )
+        }
+
+        override fun queueTitles(): List<String> =
+            titles.map { it.ifBlank { "গান" } }
+
+        override fun queueIndex(): Int =
+            player?.currentMediaItemIndex ?: -1
+
+        override fun playQueueIndex(index: Int) {
+            val p = player ?: return
+            if (index in uris.indices) {
+                p.seekTo(index, 0L)
+                p.play()
+            }
         }
     }
 
@@ -310,12 +325,22 @@ class AudioPlayerActivity : AppCompatActivity() {
         AudioLogic.RepeatMode.ONE -> Player.REPEAT_MODE_ONE
     }
 
-    /** Back leaves the screen; music keeps playing in background. */
+    /**
+     * Back leaves the screen; music keeps playing in background.
+     * v3.9: bring the home screen forward (this screen stays in the
+     * stack) so the mini audio bar shows there; tapping it brings
+     * this screen back instead of starting a second player.
+     */
     private fun leaveKeepingBackground() {
         if (player?.isPlaying == true) {
             PlaybackService.start(this)
-            toast("গান পেছনে চলতে থাকবে — নোটিফিকেশন থেকে থামাতে পারবেন")
-            moveTaskToBack(true)
+            toast("গান পেছনে চলতে থাকবে — নিচের বার থেকে থামাতে পারবেন")
+            startActivity(
+                android.content.Intent(this, MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            )
         } else {
             finish()
         }
