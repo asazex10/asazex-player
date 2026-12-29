@@ -23,6 +23,15 @@ class PlaybackStore(context: Context) {
 
     fun resumePosition(mediaKey: String): Long = prefs.getLong(mediaKey, 0L)
 
+    /** v3.8 speed: all resume positions at once for list binding. */
+    fun resumeMap(): Map<Long, Long> =
+        prefs.all.entries.mapNotNull { (key, value) ->
+            val id = key.removePrefix("pos_").toLongOrNull()
+            val pos = (value as? Long) ?: return@mapNotNull null
+            if (key.startsWith("pos_") && id != null && pos > 0) id to pos
+            else null
+        }.toMap()
+
     fun addRecent(videoId: Long) {
         val ids = getRecentIds().toMutableList()
         ids.remove(videoId)

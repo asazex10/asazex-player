@@ -30,6 +30,8 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.core.content.FileProvider
 import com.asazex.player.data.AdminSyncManager
+import com.asazex.player.data.TransferDestination
+import com.asazex.player.data.TransferItem
 import com.asazex.player.data.VaultMoveController
 import com.asazex.player.data.VaultMover
 import com.asazex.player.data.VaultAccountStore
@@ -39,7 +41,10 @@ import com.asazex.player.databinding.ActivityVaultBinding
 import com.asazex.player.model.VaultEntry
 import com.asazex.player.model.VaultFolderItem
 import com.asazex.player.model.VaultItem
+import com.asazex.player.ui.TransferController
 import com.asazex.player.ui.VaultAdapter
+import com.asazex.player.util.FileTransferLogic
+import com.asazex.player.util.PerfLog
 import com.asazex.player.util.PinLogic
 import com.asazex.player.util.VaultLogic
 import java.io.File
@@ -85,11 +90,22 @@ class VaultActivity : AppCompatActivity() {
     private val searchRunnable = Runnable { if (unlocked) refresh() }
     private val currentDir: File get() = currentFolder?.dir ?: vaultDir
 
+    // v3.8 Copy/Cut/Paste + multi-select inside Privacy.
+    private lateinit var transferController: TransferController
+    private var selectionMode: Boolean = false
+    private var selectedKeys: Set<String> = emptySet()
+    // v3.8 speed: outside-copy state cache (path -> checkedAt to
+    // exists). Checking it queries MediaStore per file; doing that
+    // on every refresh/search made Privacy very slow.
+    private val outsideCache = mutableMapOf<String, Pair<Long, Boolean>>()
+
     private val adapter = VaultAdapter(
         onClick = { item -> openItem(item) },
         onMenu = { item, anchor -> showItemMenu(item, anchor) },
         onFolderClick = { folder -> openFolder(folder) },
-        onFolderMenu = { folder, anchor -> showFolderMenu(folder, anchor) }
+        onFolderMenu = { folder, anchor -> showFolderMenu(folder, anchor) },
+        onLongClick = { item -> enterSelection(item.file.absolutePath) },
+        onToggleSelect = { item -> toggleSelection(item.file.absolutePath) }
     )
 
     private val pickerLauncher =
@@ -132,11 +148,46 @@ class VaultActivity : AppCompatActivity() {
 
     private val vaultDir: File get() = File(filesDir, "vault").apply { mkdirs() }
 
+    private val transferDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            pickerOpen = true
+            transferController.onDeleteConsentResult(
+                result.resultCode == RESULT_OK
+            )
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityVaultBinding.inflate(layoutInflater)
         setContentView(binding.root)
         account = VaultAccountStore(this)
+        transferController = TransferController(
+            activity = this,
+            executor = executor,
+            launchDeleteConsent = { sender ->
+                pickerOpen = true
+                transferDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            currentDestination = {
+                if (unlocked) {
+                    TransferDestination.Vault(
+                        currentDir,
+                        currentFolder?.let { "Privacy/${it.name}" }
+                            ?: "Privacy"
+                    )
+                } else {
+                    null
+                }
+            },
+            onChanged = {
+                outsideCache.clear()
+                refresh()
+            }
+        )
+        transferController.attach(binding.root)
+        transferController.hidePasteBar()
 
         binding.vaultRecycler.layoutManager = LinearLayoutManager(this)
         binding.vaultRecycler.adapter = adapter
@@ -511,6 +562,12 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun lock() {
+        selectionMode = false
+        selectedKeys = emptySet()
+        if (::transferController.isInitialized) {
+            transferController.hideSelection()
+            transferController.hidePasteBar()
+        }
         items = emptyList()
         adapter.submitEntries(emptyList())
         passwordFallback = false
@@ -681,7 +738,9 @@ class VaultActivity : AppCompatActivity() {
 
     /** Back: folder -> main vault -> leave. Never traps the user. */
     private fun goBack() {
-        if (unlocked && currentFolder != null) {
+        if (selectionMode) {
+            exitSelection()
+        } else if (unlocked && currentFolder != null) {
             currentFolder = null
             refresh()
         } else {
@@ -694,6 +753,71 @@ class VaultActivity : AppCompatActivity() {
         section = VaultLogic.VaultSection.ALL
         updateChipSelection()
         refresh()
+    }
+
+    // ----- v3.8 multi-select + Copy/Cut/Paste -----
+
+    private fun vaultTransferItem(item: VaultItem) = TransferItem(
+        key = item.file.absolutePath,
+        displayName = item.displayName,
+        mimeType = item.mimeType.ifBlank {
+            VaultMover.mimeForName(item.displayName)
+        },
+        sizeBytes = item.sizeBytes,
+        vaultFile = item.file
+    )
+
+    private fun enterSelection(key: String) {
+        selectionMode = true
+        selectedKeys = setOf(key)
+        syncSelectionUi()
+    }
+
+    private fun toggleSelection(key: String) {
+        selectedKeys = FileTransferLogic.toggleSelection(selectedKeys, key)
+        if (selectedKeys.isEmpty()) exitSelection() else syncSelectionUi()
+    }
+
+    private fun exitSelection() {
+        selectionMode = false
+        selectedKeys = emptySet()
+        adapter.selectionMode = false
+        adapter.selectedKeys = emptySet()
+        if (::transferController.isInitialized) {
+            transferController.hideSelection()
+        }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun syncSelectionUi() {
+        adapter.selectionMode = selectionMode
+        adapter.selectedKeys = selectedKeys
+        adapter.notifyDataSetChanged()
+        if (selectionMode) {
+            transferController.showSelection(
+                count = selectedKeys.size,
+                onSelectAll = {
+                    selectedKeys = FileTransferLogic.selectAllKeys(
+                        items.map { it.file.absolutePath }
+                    )
+                    syncSelectionUi()
+                },
+                onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
+                onCut = { copyCutSelected(FileTransferLogic.Mode.CUT) },
+                onClose = { exitSelection() }
+            )
+        }
+    }
+
+    private fun copyCutSelected(mode: FileTransferLogic.Mode) {
+        val chosen = items.filter { it.file.absolutePath in selectedKeys }
+            .map { vaultTransferItem(it) }
+        selectionMode = false
+        selectedKeys = emptySet()
+        adapter.selectionMode = false
+        adapter.selectedKeys = emptySet()
+        adapter.notifyDataSetChanged()
+        transferController.startCopyCut(mode, chosen)
     }
 
     // ----- Vault contents -----
@@ -711,10 +835,17 @@ class VaultActivity : AppCompatActivity() {
             // re-read every sidecar and re-queried MediaStore several
             // times per file, which made Privacy feel very slow.
             val watched = WatchedStore(this).watchedKeys()
-            val folders = VaultLogic.listFolders(vaultDir)
+            // v3.8 speed: list each folder's files ONCE and count
+            // from that scan (listFolders used to list them again).
+            val folderDirs = VaultLogic.listFolderDirs(vaultDir)
             val rootFiles = VaultLogic.vaultFiles(vaultDir)
-            val folderFiles = folders.associate { folder ->
-                folder.dir.absolutePath to VaultLogic.vaultFiles(folder.dir)
+            val folderFiles = folderDirs.associate { (_, dir) ->
+                dir.absolutePath to VaultLogic.vaultFiles(dir)
+            }
+            val folders = folderDirs.map { (name, dir) ->
+                VaultLogic.VaultFolder(
+                    name, dir, folderFiles[dir.absolutePath]?.size ?: 0
+                )
             }
             val itemCache = HashMap<String, VaultItem>()
             fun toItem(file: File): VaultItem =
@@ -724,13 +855,27 @@ class VaultActivity : AppCompatActivity() {
                         ?: displayName(file)
                     val kind = VaultLogic.restoreKind(meta?.mimeType, name)
                     // Cheap check first: known original path on disk.
-                    // Only query MediaStore when that cannot decide.
+                    // MediaStore state is cached for a minute (v3.8):
+                    // querying it per file on every refresh/search
+                    // was a main Privacy slowness.
                     val outside = meta != null && when {
                         meta.originalPath.isNotBlank() &&
                             File(meta.originalPath).exists() -> true
-                        else -> VaultLogic.needsOutsideCleanup(
-                            meta, VaultMover.originalStateForMeta(this, meta)
-                        )
+                        else -> {
+                            val cacheKey = file.absolutePath
+                            val cached = outsideCache[cacheKey]
+                            val now = System.currentTimeMillis()
+                            if (cached != null && now - cached.first < 60_000L) {
+                                cached.second
+                            } else {
+                                val value = VaultLogic.needsOutsideCleanup(
+                                    meta,
+                                    VaultMover.originalStateForMeta(this, meta)
+                                )
+                                outsideCache[cacheKey] = now to value
+                                value
+                            }
+                        }
                     }
                     VaultItem(
                         file = file,
@@ -741,7 +886,9 @@ class VaultActivity : AppCompatActivity() {
                         mimeType = meta?.mimeType.orEmpty(),
                         unseen = kind == VaultLogic.RestoreKind.VIDEO &&
                             VaultLogic.vaultWatchedKey(file.absolutePath) !in watched,
-                        outsideExists = outside
+                        outsideExists = outside,
+                        sizeBytes = file.length(),
+                        modifiedMs = file.lastModified()
                     )
                 }
             val everyFile = rootFiles + folderFiles.values.flatten()
@@ -769,10 +916,10 @@ class VaultActivity : AppCompatActivity() {
                 .sortedWith { a, b ->
                     comparator.compare(
                         VaultLogic.SortKey(
-                            a.displayName, a.file.lastModified(), a.file.length()
+                            a.displayName, a.modifiedMs, a.sizeBytes
                         ),
                         VaultLogic.SortKey(
-                            b.displayName, b.file.lastModified(), b.file.length()
+                            b.displayName, b.modifiedMs, b.sizeBytes
                         )
                     )
                 }
@@ -832,6 +979,7 @@ class VaultActivity : AppCompatActivity() {
                 )
                 binding.vaultEmpty.visibility =
                     if (entries.isEmpty()) View.VISIBLE else View.GONE
+                if (!selectionMode) transferController.refreshPasteBar()
             }
         }
     }
@@ -978,8 +1126,29 @@ class VaultActivity : AppCompatActivity() {
     private fun openItem(item: VaultItem) {
         pickerOpen = true // returning should not re-lock mid-flow
         when {
-            item.isVideo || item.isAudio -> {
-                val playable = items.filter { it.isVideo == item.isVideo && it.isAudio == item.isAudio }
+            item.isAudio -> {
+                // v3.8: Privacy audio opens the music screen too.
+                val playable = items.filter { it.isAudio }
+                val index = playable.indexOf(item).coerceAtLeast(0)
+                startActivity(
+                    Intent(this, AudioPlayerActivity::class.java).apply {
+                        putExtra(
+                            AudioPlayerActivity.EXTRA_URIS,
+                            playable.map {
+                                Uri.fromFile(it.file).toString()
+                            }.toTypedArray()
+                        )
+                        putExtra(
+                            AudioPlayerActivity.EXTRA_TITLES,
+                            playable.map { it.displayName }.toTypedArray()
+                        )
+                        putExtra(AudioPlayerActivity.EXTRA_INDEX, index)
+                        putExtra(AudioPlayerActivity.EXTRA_IS_VAULT, true)
+                    }
+                )
+            }
+            item.isVideo -> {
+                val playable = items.filter { it.isVideo }
                 val index = playable.indexOf(item).coerceAtLeast(0)
                 startActivity(
                     Intent(this, PlayerActivity::class.java).apply {
@@ -994,8 +1163,7 @@ class VaultActivity : AppCompatActivity() {
                         putExtra(PlayerActivity.EXTRA_INDEX, index)
                         putExtra(
                             PlayerActivity.EXTRA_MEDIA_TYPE,
-                            if (item.isAudio) PlayerActivity.MEDIA_AUDIO
-                            else PlayerActivity.MEDIA_VIDEO
+                            PlayerActivity.MEDIA_VIDEO
                         )
                     }
                 )
@@ -1042,7 +1210,9 @@ class VaultActivity : AppCompatActivity() {
         popup.menu.add(0, 3, 2, R.string.vault_menu_rename)
         popup.menu.add(0, 4, 3, R.string.vault_menu_properties)
         popup.menu.add(0, 5, 4, R.string.vault_move_to_folder)
-        popup.menu.add(0, 6, 5, R.string.vault_menu_restore_out)
+        popup.menu.add(0, 9, 5, R.string.menu_copy)
+        popup.menu.add(0, 10, 6, R.string.menu_cut_file)
+        popup.menu.add(0, 6, 7, R.string.vault_menu_restore_out)
         if (item.outsideExists) {
             popup.menu.add(0, 7, 6, R.string.vault_cleanup_outside)
         }
@@ -1054,6 +1224,18 @@ class VaultActivity : AppCompatActivity() {
                 3 -> { showRenameDialog(item); true }
                 4 -> { showProperties(item); true }
                 5 -> { showMoveDialog(item); true }
+                9 -> {
+                    transferController.startCopyCut(
+                        FileTransferLogic.Mode.COPY,
+                        listOf(vaultTransferItem(item))
+                    ); true
+                }
+                10 -> {
+                    transferController.startCopyCut(
+                        FileTransferLogic.Mode.CUT,
+                        listOf(vaultTransferItem(item))
+                    ); true
+                }
                 6 -> { restore(item); true }
                 7 -> { startCleanup(listOf(item)); true }
                 8 -> { confirmDelete(item); true }

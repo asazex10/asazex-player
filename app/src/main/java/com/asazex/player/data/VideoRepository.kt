@@ -12,8 +12,39 @@ import java.io.File
 
 object VideoRepository {
 
-    /** Queries all videos visible through MediaStore. Call from a background thread. */
-    fun queryAllVideos(resolver: ContentResolver): List<VideoItem> {
+    // v3.8 speed: whole-list cache keyed by the MediaStore
+    // generation. Returning to home / reloading after an in-app
+    // action reuses the list when nothing in the gallery changed;
+    // any add/delete/paste bumps the generation and forces a rescan.
+    @Volatile private var cachedGeneration: Long = -1L
+    @Volatile private var cachedVideos: List<VideoItem>? = null
+
+    fun invalidateCache() {
+        cachedGeneration = -1L
+        cachedVideos = null
+    }
+
+    /**
+     * Queries all videos visible through MediaStore. Call from a
+     * background thread. [generation] (Android 11+) enables the
+     * cache above; -1 always rescans.
+     */
+    fun queryAllVideos(
+        resolver: ContentResolver,
+        generation: Long = -1L
+    ): List<VideoItem> {
+        if (generation > 0 && generation == cachedGeneration) {
+            cachedVideos?.let { return it }
+        }
+        val result = queryAllVideosUncached(resolver)
+        if (generation > 0) {
+            cachedGeneration = generation
+            cachedVideos = result
+        }
+        return result
+    }
+
+    private fun queryAllVideosUncached(resolver: ContentResolver): List<VideoItem> {
         val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = mutableListOf(
             MediaStore.Video.Media._ID,
@@ -32,8 +63,12 @@ object VideoRepository {
             projection.add(MediaStore.Video.Media.RELATIVE_PATH)
             projection.add(MediaStore.Video.Media.IS_PENDING)
             projection.add(MediaStore.Video.Media.IS_TRASHED)
-            @Suppress("DEPRECATION")
-            projection.add(MediaStore.Video.Media.DATA)
+            // v3.8 speed: DATA is NOT projected and no File.exists()
+            // stat runs per row. On scoped storage that stat goes
+            // through FUSE for every single video and was the main
+            // reason the folder list felt very slow. Broken leftover
+            // rows are filtered by size/pending/trashed here and
+            // cleaned for real by the Privacy outside-copy cleanup.
         }
         // v1.9: one query for all .srt names instead of two File.exists()
         // disk stats per video (very slow on scoped storage).
@@ -73,12 +108,6 @@ object VideoRepository {
             } else {
                 -1
             }
-            val dataCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                @Suppress("DEPRECATION")
-                cursor.getColumnIndex(MediaStore.Video.Media.DATA)
-            } else {
-                -1
-            }
 
             while (cursor.moveToNext()) {
                 // v3.7: never list pending/trashed rows or broken
@@ -86,9 +115,8 @@ object VideoRepository {
                 // will not play — the Privacy-move leftover entry).
                 if (pendingCol >= 0 && cursor.getInt(pendingCol) != 0) continue
                 if (trashedCol >= 0 && cursor.getInt(trashedCol) != 0) continue
-                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                 val sizeBytes = cursor.getLong(sizeCol)
-                if (isBrokenRow(sizeBytes, dataPath)) continue
+                if (isBrokenRow(sizeBytes, null)) continue
                 val id = cursor.getLong(idCol)
                 val title = cursor.getString(nameCol) ?: "Video $id"
                 val relativePath = if (relativePathCol >= 0) {
@@ -185,9 +213,7 @@ object VideoRepository {
                     MediaStore.Files.FileColumns.DATE_MODIFIED,
                     MediaStore.Files.FileColumns.DATE_ADDED,
                     MediaStore.Files.FileColumns.RELATIVE_PATH,
-                    MediaStore.Files.FileColumns.MIME_TYPE,
-                    @Suppress("DEPRECATION")
-                    MediaStore.Files.FileColumns.DATA
+                    MediaStore.Files.FileColumns.MIME_TYPE
                 ),
                 selection,
                 args,
@@ -196,7 +222,7 @@ object VideoRepository {
                 while (cursor.moveToNext()) {
                     val title = cursor.getString(1) ?: continue
                     val size = cursor.getLong(2)
-                    if (isBrokenRow(size, cursor.getString(7))) continue
+                    if (isBrokenRow(size, null)) continue
                     if (!seen.add(title.lowercase() + "|" + size)) continue
                     val relativePath = cursor.getString(5)?.trim('/') ?: ""
                     val bucket = relativePath.substringAfterLast('/', relativePath)
@@ -265,19 +291,26 @@ object VideoRepository {
     /** Queries all audio files visible through MediaStore. Call from a background thread. */
     fun queryAllAudio(resolver: ContentResolver): List<AudioItem> {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
+        val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.DATE_MODIFIED
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.MIME_TYPE
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
+            projection.add(MediaStore.Audio.Media.IS_PENDING)
+            projection.add(MediaStore.Audio.Media.IS_TRASHED)
+        }
         val audio = mutableListOf<AudioItem>()
         resolver.query(
             collection,
-            projection,
+            projection.toTypedArray(),
             MediaStore.Audio.Media.IS_MUSIC + " != 0",
             null,
             MediaStore.Audio.Media.DATE_MODIFIED + " DESC"
@@ -289,8 +322,22 @@ object VideoRepository {
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+            val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else -1
+            val pendingCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.IS_PENDING)
+            } else -1
+            val trashedCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                cursor.getColumnIndex(MediaStore.Audio.Media.IS_TRASHED)
+            } else -1
 
             while (cursor.moveToNext()) {
+                if (pendingCol >= 0 && cursor.getInt(pendingCol) != 0) continue
+                if (trashedCol >= 0 && cursor.getInt(trashedCol) != 0) continue
+                if (cursor.getLong(sizeCol) <= 0L) continue
                 val id = cursor.getLong(idCol)
                 audio.add(
                     AudioItem(
@@ -302,7 +349,17 @@ object VideoRepository {
                         artist = cursor.getString(artistCol) ?: "",
                         durationMs = cursor.getLong(durationCol),
                         sizeBytes = cursor.getLong(sizeCol),
-                        dateModifiedSec = cursor.getLong(dateCol)
+                        dateModifiedSec = cursor.getLong(dateCol),
+                        album = if (albumCol >= 0) {
+                            cursor.getString(albumCol) ?: ""
+                        } else "",
+                        relativePath = if (relCol >= 0) {
+                            cursor.getString(relCol) ?: ""
+                        } else "",
+                        mimeType = if (mimeCol >= 0) {
+                            cursor.getString(mimeCol) ?: ""
+                        } else "",
+                        displayName = cursor.getString(nameCol) ?: ""
                     )
                 )
             }

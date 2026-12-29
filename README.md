@@ -26,6 +26,22 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v3.8** — Copy / Cut / Paste everywhere (video folders + list,
+  Photos, Music, Privacy): long-press multi-select with checkmarks,
+  Select All and a count bar, single-file Copy/Cut in each item's
+  menu, paste bar + destination folder picker (gallery + Privacy
+  folders + new folder), progress with n-of-total and Cancel, name
+  conflict dialog (rename "name (1)" / skip / replace), every copy
+  verified by size + SHA-256, CUT deletes the source only after
+  verification (system delete consent on Android 11+; declining
+  keeps both copies and says so in Bengali). Dedicated music screen
+  for audio (album art, title/artist/album, seek, prev/next,
+  shuffle, repeat off/all/one, speed, sleep timer, background +
+  lock-screen controls). Speed pass: no per-file disk stat in
+  gallery/photo lists, MediaStore-generation list cache, thumbnail
+  disk cache, precomputed folder badges, one settings instance,
+  preloaded resume map, Privacy outside-check cache + single folder
+  scan, DiffUtil in Privacy, deferred admin sync.
 - **v3.7** — Video fills the whole screen by default (no empty band on
   top); Privacy move removes the leftover blank entry outside (picker
   document URIs resolve to their MediaStore row, orphan rows are

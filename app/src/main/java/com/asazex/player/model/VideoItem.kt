@@ -48,9 +48,12 @@ data class VideoFolder(
     val videos: List<VideoItem>
 ) {
     val cover: VideoItem get() = videos.first()
-    /** v3.3: red badge = unseen (never watched) videos in this folder. */
-    val newCount: Int get() =
-        com.asazex.player.util.UnseenLogic.badgeCount(videos.map { it.isNew })
+    /**
+     * v3.3: red badge = unseen (never watched) videos in this folder.
+     * v3.8 speed: counted once when the folder is built (single O(n)
+     * pass), not re-mapped on every row bind / diff check.
+     */
+    val newCount: Int = videos.count { it.isNew }
 }
 
 data class AudioItem(
@@ -60,5 +63,14 @@ data class AudioItem(
     val artist: String,
     val durationMs: Long,
     val sizeBytes: Long,
-    val dateModifiedSec: Long
-)
+    val dateModifiedSec: Long,
+    // v3.8: album/folder for the music screen, path/mime/name for
+    // Copy/Cut/Paste.
+    val album: String = "",
+    val relativePath: String = "",
+    val mimeType: String = "",
+    val displayName: String = ""
+) {
+    val folderName: String
+        get() = relativePath.trim('/').substringAfterLast('/', "")
+}

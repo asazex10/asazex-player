@@ -12,7 +12,11 @@ data class VaultItem(
     // v3.6 home parity: NEW label, outside-copy warning, duration.
     val unseen: Boolean = false,
     val outsideExists: Boolean = false,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    // v3.8 speed: precomputed during the vault scan so row binding
+    // and sorting never stat the file (length()/lastModified()).
+    val sizeBytes: Long = 0L,
+    val modifiedMs: Long = 0L
 )
 
 /** A user-created folder inside the Privacy Vault (v2.3). */

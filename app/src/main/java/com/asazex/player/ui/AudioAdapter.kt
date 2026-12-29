@@ -3,6 +3,8 @@ package com.asazex.player.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
@@ -13,8 +15,14 @@ import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.ThumbnailLoader
 
 class AudioAdapter(
-    private val onClick: (audio: List<AudioItem>, index: Int) -> Unit
+    private val onClick: (audio: List<AudioItem>, index: Int) -> Unit,
+    private val onMenu: (item: AudioItem, anchor: View) -> Unit = { _, _ -> },
+    private val onLongClick: (item: AudioItem) -> Unit = {},
+    private val onToggleSelect: (item: AudioItem) -> Unit = {}
 ) : RecyclerView.Adapter<AudioAdapter.AudioViewHolder>() {
+
+    var selectionMode: Boolean = false
+    var selectedKeys: Set<String> = emptySet()
 
     private var audio: List<AudioItem> = emptyList()
 
@@ -58,10 +66,19 @@ class AudioAdapter(
         ThumbnailLoader.loadAudio(
             holder.itemView.context.contentResolver, item.uri, item.id, holder.thumbnail
         )
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = "a${item.id}" in selectedKeys
         holder.itemView.setOnClickListener {
-            val index = holder.bindingAdapterPosition
-            if (index != RecyclerView.NO_POSITION) onClick(audio, index)
+            if (selectionMode) {
+                onToggleSelect(item)
+            } else {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) onClick(audio, index)
+            }
         }
+        holder.itemView.setOnLongClickListener { onLongClick(item); true }
+        holder.menuButton?.setOnClickListener { onMenu(item, it) }
     }
 
     override fun getItemCount(): Int = audio.size
@@ -71,5 +88,7 @@ class AudioAdapter(
         val title: TextView = itemView.findViewById(R.id.title)
         val subtitle: TextView = itemView.findViewById(R.id.subtitle)
         val duration: TextView = itemView.findViewById(R.id.duration)
+        val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
+        val selectCheck: CheckBox? = itemView.findViewById(R.id.selectCheck)
     }
 }

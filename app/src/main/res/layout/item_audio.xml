@@ -11,6 +11,14 @@
     android:paddingEnd="12dp"
     android:paddingBottom="6dp">
 
+    <CheckBox
+        android:id="@+id/selectCheck"
+        android:layout_width="40dp"
+        android:layout_height="48dp"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <FrameLayout
         android:layout_width="52dp"
         android:layout_height="52dp">
@@ -66,4 +74,13 @@
         android:layout_height="wrap_content"
         android:textColor="@color/text_secondary"
         android:textSize="13sp" />
+
+    <ImageButton
+        android:id="@+id/menuButton"
+        android:layout_width="36dp"
+        android:layout_height="48dp"
+        android:padding="6dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/menu_details"
+        android:src="@drawable/ic_more_vert" />
 </LinearLayout>

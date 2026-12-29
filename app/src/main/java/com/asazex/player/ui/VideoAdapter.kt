@@ -3,6 +3,7 @@ package com.asazex.player.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ProgressBar
@@ -17,8 +18,14 @@ import com.asazex.player.util.ThumbnailLoader
 class VideoAdapter(
     private val onClick: (videos: List<VideoItem>, index: Int) -> Unit,
     private val onMenu: (video: VideoItem, anchor: View) -> Unit = { _, _ -> },
-    private val resumeFraction: (video: VideoItem) -> Float = { 0f }
+    private val resumeFraction: (video: VideoItem) -> Float = { 0f },
+    private val onLongClick: (video: VideoItem) -> Unit = {},
+    private val onToggleSelect: (video: VideoItem) -> Unit = {}
 ) : RecyclerView.Adapter<VideoAdapter.VideoViewHolder>() {
+
+    /** v3.8 multi-select (Copy/Cut many files together). */
+    var selectionMode: Boolean = false
+    var selectedKeys: Set<String> = emptySet()
 
     var gridMode: Boolean = false
     /** v3.1 View/Sort Fields/Advanced toggles. */
@@ -93,9 +100,19 @@ class VideoAdapter(
             holder.resumeProgress.visibility = View.GONE
         }
         ThumbnailLoader.load(context.contentResolver, video, holder.thumbnail)
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = "v${video.id}" in selectedKeys
         holder.itemView.setOnClickListener {
-            val index = holder.bindingAdapterPosition
-            if (index != RecyclerView.NO_POSITION) onClick(videos, index)
+            if (selectionMode) {
+                onToggleSelect(video)
+            } else {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) onClick(videos, index)
+            }
+        }
+        holder.itemView.setOnLongClickListener {
+            onLongClick(video); true
         }
         holder.menuButton?.setOnClickListener { onMenu(video, it) }
     }
@@ -117,6 +134,7 @@ class VideoAdapter(
         val srtBadge: TextView = itemView.findViewById(R.id.srtBadge)
         val resumeProgress: ProgressBar = itemView.findViewById(R.id.resumeProgress)
         val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
+        val selectCheck: CheckBox? = itemView.findViewById(R.id.selectCheck)
     }
 
     companion object {

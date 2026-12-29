@@ -3,6 +3,8 @@ package com.asazex.player.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
@@ -88,8 +90,13 @@ class PhotoFolderAdapter(
 /** Photo grid (v2.6): square thumbnails only, GIF badge, long-press menu. */
 class PhotoAdapter(
     private val onClick: (photos: List<PhotoItem>, index: Int) -> Unit,
-    private val onLongClick: (photo: PhotoItem) -> Unit
+    private val onLongClick: (photo: PhotoItem) -> Unit,
+    private val onMenu: (photo: PhotoItem, anchor: View) -> Unit = { _, _ -> },
+    private val onToggleSelect: (photo: PhotoItem) -> Unit = {}
 ) : RecyclerView.Adapter<PhotoAdapter.Holder>() {
+
+    var selectionMode: Boolean = false
+    var selectedKeys: Set<String> = emptySet()
 
     private var photos: List<PhotoItem> = emptyList()
 
@@ -125,14 +132,22 @@ class PhotoAdapter(
         ThumbnailLoader.loadPhoto(
             holder.itemView.context.contentResolver, photo, holder.thumbnail
         )
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = "p${photo.id}" in selectedKeys
         holder.itemView.setOnClickListener {
-            val index = holder.bindingAdapterPosition
-            if (index != RecyclerView.NO_POSITION) onClick(photos, index)
+            if (selectionMode) {
+                onToggleSelect(photo)
+            } else {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) onClick(photos, index)
+            }
         }
         holder.itemView.setOnLongClickListener {
             onLongClick(photo)
             true
         }
+        holder.menuButton?.setOnClickListener { onMenu(photo, it) }
     }
 
     override fun onViewRecycled(holder: Holder) {
@@ -145,5 +160,7 @@ class PhotoAdapter(
     class Holder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val thumbnail: ImageView = itemView.findViewById(R.id.thumbnail)
         val gifBadge: TextView = itemView.findViewById(R.id.gifBadge)
+        val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
+        val selectCheck: CheckBox? = itemView.findViewById(R.id.selectCheck)
     }
 }

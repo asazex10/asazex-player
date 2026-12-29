@@ -42,6 +42,8 @@ import com.asazex.player.data.PlaylistStore
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.data.VaultMoveController
 import com.asazex.player.util.VaultLogic
+import com.asazex.player.data.TransferDestination
+import com.asazex.player.data.TransferItem
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityMainBinding
 import com.asazex.player.model.AudioItem
@@ -53,9 +55,13 @@ import com.asazex.player.ui.AudioAdapter
 import com.asazex.player.ui.FolderAdapter
 import com.asazex.player.ui.PhotoAdapter
 import com.asazex.player.ui.PhotoFolderAdapter
+import com.asazex.player.ui.TransferController
 import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.ui.ViewSortDialog
+import com.asazex.player.util.FileTransferLogic
 import com.asazex.player.util.FormatUtils
+import com.asazex.player.util.PerfLog
+import com.asazex.player.util.ThumbnailLoader
 import com.asazex.player.util.MediaFileOps
 import com.asazex.player.util.PhotoLogic
 import com.asazex.player.data.WatchedStore
@@ -109,16 +115,30 @@ class MainActivity : AppCompatActivity() {
     private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val searchRunnable = Runnable { render() }
 
+    // v3.8 speed: one settings instance + preloaded resume map, so
+    // render()/row binding does no prefs construction or per-row
+    // SharedPreferences lookups.
+    private val appSettings: AppSettings by lazy { AppSettings(this) }
+    private var resumeMap: Map<Long, Long> = emptyMap()
+
+    // v3.8 Copy/Cut/Paste + multi-select state.
+    private lateinit var transferController: TransferController
+    private var selectionMode: Boolean = false
+    private var selectedKeys: Set<String> = emptySet()
+    private var visibleTransferItems: Map<String, TransferItem> = emptyMap()
+
     private val videoAdapter = VideoAdapter(
         onClick = { videos, index -> openPlayer(videos, index) },
         onMenu = { video, anchor -> showVideoMenu(video, anchor) },
         resumeFraction = { video ->
             if (video.durationMs > 0) {
-                playbackStore.resumePosition(video.id).toFloat() / video.durationMs
+                (resumeMap[video.id] ?: 0L).toFloat() / video.durationMs
             } else {
                 0f
             }
-        }
+        },
+        onLongClick = { video -> enterSelection("v${video.id}") },
+        onToggleSelect = { video -> toggleSelection("v${video.id}") }
     )
     private val folderAdapter = FolderAdapter(
         onClick = { folder ->
@@ -128,7 +148,12 @@ class MainActivity : AppCompatActivity() {
         },
         onLongClick = { folder -> confirmHideFolder(folder) }
     )
-    private val audioAdapter = AudioAdapter { audio, index -> openAudioPlayer(audio, index) }
+    private val audioAdapter = AudioAdapter(
+        onClick = { audio, index -> openAudioPlayer(audio, index) },
+        onMenu = { item, _ -> showAudioMenu(item) },
+        onLongClick = { item -> enterSelection("a${item.id}") },
+        onToggleSelect = { item -> toggleSelection("a${item.id}") }
+    )
     private val photoFolderAdapter = PhotoFolderAdapter { folder ->
         selectedPhotoFolder = folder
         screen = if (folder.isAllPhotos) Screen.ALL_PHOTOS else Screen.PHOTO_FOLDER
@@ -136,7 +161,9 @@ class MainActivity : AppCompatActivity() {
     }
     private val photoAdapter = PhotoAdapter(
         onClick = { photos, index -> openPhotoViewer(photos, index) },
-        onLongClick = { photo -> showPhotoMenu(photo) }
+        onLongClick = { photo -> enterSelection("p${photo.id}") },
+        onMenu = { photo, _ -> showPhotoMenu(photo) },
+        onToggleSelect = { photo -> toggleSelection("p${photo.id}") }
     )
 
     private val permissionLauncher =
@@ -233,6 +260,15 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    // v3.8 CUT paste: system consent deletes gallery originals only
+    // after the pasted copies verified.
+    private val transferDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            transferController.onDeleteConsentResult(
+                result.resultCode == Activity.RESULT_OK
+            )
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -245,10 +281,27 @@ class MainActivity : AppCompatActivity() {
         binding.recycler.recycledViewPool.setMaxRecycledViews(0, 24)
         binding.recycler.recycledViewPool.setMaxRecycledViews(1, 24)
 
+        ThumbnailLoader.initDiskCache(cacheDir)
+        transferController = TransferController(
+            activity = this,
+            executor = executor,
+            launchDeleteConsent = { sender ->
+                transferDeleteLauncher.launch(
+                    IntentSenderRequest.Builder(sender).build()
+                )
+            },
+            currentDestination = { currentTransferDestination() },
+            onChanged = {
+                VideoRepository.invalidateCache()
+                if (permissionGranted) loadVideos()
+                if (photosLoaded && photoPermissionGranted) loadPhotos()
+                if (audioLoaded) loadAudio()
+            }
+        )
+        transferController.attach(binding.root)
         val prefs = getSharedPreferences(PREFS_UI, MODE_PRIVATE)
         gridMode = prefs.getBoolean(KEY_GRID, false)
         sort = Sort.values().getOrElse(prefs.getInt(KEY_SORT, 0)) { Sort.DATE }
-        val appSettings = AppSettings(this)
         sortField = appSettings.sortField
         sortAscending = appSettings.sortAscending
         viewMode = appSettings.viewMode
@@ -270,6 +323,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    selectionMode -> exitSelection()
                     binding.searchBar.visibility == View.VISIBLE -> closeSearch()
                     screen == Screen.PHOTO_FOLDER || screen == Screen.ALL_PHOTOS -> {
                         selectedPhotoFolder = null
@@ -285,8 +339,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // v2.4 Admin Sync: opt-in only, silent, never blocks startup.
-        AdminSyncManager.syncAsync(this)
+        // v2.4 Admin Sync: opt-in only, silent. v3.8: deferred a few
+        // seconds so startup/first folder paint is never competing
+        // with sync snapshot collection.
+        binding.root.postDelayed({ AdminSyncManager.syncAsync(this) }, 2_500L)
         photoPermissionGranted = hasPhotoPermission()
         permissionGranted = hasVideoPermission()
         if (permissionGranted) loadVideos() else requestVideoPermission()
@@ -295,6 +351,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumeMap = playbackStore.resumeMap()
+        if (::transferController.isInitialized) {
+            transferController.refreshPasteBar()
+        }
         // v2.9: Settings may have changed theme/FAB/badge/grid/hidden.
         applyAppSettings()
         // v3.3: returning from the player may have watched a video:
@@ -416,7 +476,7 @@ class MainActivity : AppCompatActivity() {
 
     /** v3.1 View / Sort dialog; Done persists and re-renders. */
     private fun showViewSortDialog() {
-        val settings = AppSettings(this)
+        val settings = appSettings
         ViewSortDialog.show(
             this,
             ViewSortDialog.State(
@@ -480,6 +540,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun goHome() {
+        if (selectionMode) exitSelection()
         selectedFolder = null
         selectedPhotoFolder = null
         screen = Screen.FOLDERS
@@ -492,7 +553,7 @@ class MainActivity : AppCompatActivity() {
 
     /** v2.9 Settings applied to home: theme, badge period, grid default. */
     private fun applyAppSettings() {
-        val settings = AppSettings(this)
+        val settings = appSettings
         when (settings.theme) {
             SettingsLogic.THEME_BLACK ->
                 binding.root.setBackgroundColor(Color.BLACK)
@@ -542,7 +603,7 @@ class MainActivity : AppCompatActivity() {
                     "Hidden folders থেকে আবার দেখাতে পারবে।"
             )
             .setPositiveButton(R.string.hide_folder) { _, _ ->
-                AppSettings(this).hideFolder(folder.name)
+                appSettings.hideFolder(folder.name)
                 foldersDirty = true
                 render()
                 Toast.makeText(
@@ -562,7 +623,7 @@ class MainActivity : AppCompatActivity() {
             Sort.SIZE -> popup.menu.findItem(R.id.sort_size)?.isChecked = true
         }
         popup.menu.findItem(R.id.menu_quit)?.isVisible =
-            AppSettings(this).quitButton
+            appSettings.quitButton
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.menu_all_videos -> {
@@ -585,7 +646,7 @@ class MainActivity : AppCompatActivity() {
                         Sort.DATE -> AppSettings.SORT_DATE
                     }
                     sortAscending = sort == Sort.NAME
-                    AppSettings(this).also {
+                    appSettings.also {
                         it.sortField = sortField
                         it.sortAscending = sortAscending
                     }
@@ -650,6 +711,152 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(intent, getString(R.string.share_via)))
     }
 
+    // ----- v3.8 multi-select + Copy/Cut/Paste -----
+
+    private fun videoTransferItem(video: VideoItem) = TransferItem(
+        key = "v${video.id}",
+        displayName = video.title,
+        mimeType = video.mimeType.ifBlank { "video/*" },
+        sizeBytes = video.sizeBytes,
+        galleryUri = video.uri,
+        relativePath = video.relativePath
+    )
+
+    private fun photoTransferItem(photo: PhotoItem) = TransferItem(
+        key = "p${photo.id}",
+        displayName = photo.title,
+        mimeType = photo.mimeType.ifBlank { "image/*" },
+        sizeBytes = photo.sizeBytes,
+        galleryUri = photo.uri,
+        relativePath = photo.relativePath
+    )
+
+    private fun audioTransferItem(item: AudioItem) = TransferItem(
+        key = "a${item.id}",
+        displayName = item.displayName.ifBlank { item.title },
+        mimeType = item.mimeType.ifBlank { "audio/*" },
+        sizeBytes = item.sizeBytes,
+        galleryUri = item.uri,
+        relativePath = item.relativePath
+    )
+
+    private fun enterSelection(key: String) {
+        selectionMode = true
+        selectedKeys = setOf(key)
+        syncSelectionUi()
+    }
+
+    private fun toggleSelection(key: String) {
+        selectedKeys = FileTransferLogic.toggleSelection(selectedKeys, key)
+        if (selectedKeys.isEmpty()) {
+            exitSelection()
+        } else {
+            syncSelectionUi()
+        }
+    }
+
+    private fun exitSelection() {
+        selectionMode = false
+        selectedKeys = emptySet()
+        if (::transferController.isInitialized) {
+            transferController.hideSelection()
+        }
+        syncAdapterSelection()
+        binding.recycler.adapter?.notifyDataSetChanged()
+    }
+
+    private fun syncAdapterSelection() {
+        videoAdapter.selectionMode = selectionMode
+        videoAdapter.selectedKeys = selectedKeys
+        photoAdapter.selectionMode = selectionMode
+        photoAdapter.selectedKeys = selectedKeys
+        audioAdapter.selectionMode = selectionMode
+        audioAdapter.selectedKeys = selectedKeys
+    }
+
+    private fun syncSelectionUi() {
+        syncAdapterSelection()
+        binding.recycler.adapter?.notifyDataSetChanged()
+        if (selectionMode) {
+            transferController.showSelection(
+                count = selectedKeys.size,
+                onSelectAll = {
+                    selectedKeys = FileTransferLogic.selectAllKeys(
+                        visibleTransferItems.keys.toList()
+                    )
+                    syncSelectionUi()
+                },
+                onCopy = { copyCutSelected(FileTransferLogic.Mode.COPY) },
+                onCut = { copyCutSelected(FileTransferLogic.Mode.CUT) },
+                onClose = { exitSelection() }
+            )
+        }
+    }
+
+    private fun copyCutSelected(mode: FileTransferLogic.Mode) {
+        val items = selectedKeys.mapNotNull { visibleTransferItems[it] }
+        selectionMode = false
+        selectedKeys = emptySet()
+        syncAdapterSelection()
+        binding.recycler.adapter?.notifyDataSetChanged()
+        transferController.startCopyCut(mode, items)
+    }
+
+    /** Folder the user is looking at now = "পেস্ট এখানে" target. */
+    private fun currentTransferDestination(): TransferDestination? =
+        when (screen) {
+            Screen.FOLDER_VIDEOS -> selectedFolder?.let { folder ->
+                val path = folder.videos.firstOrNull()?.relativePath
+                    ?.trim('/')?.takeIf { it.isNotEmpty() }
+                    ?: "Movies/${folder.name}"
+                TransferDestination.Gallery(path, folder.name)
+            }
+            Screen.PHOTO_FOLDER -> selectedPhotoFolder?.let { folder ->
+                val path = folder.photos.firstOrNull()?.relativePath
+                    ?.trim('/')?.takeIf { it.isNotEmpty() }
+                    ?: "Pictures/${folder.name}"
+                TransferDestination.Gallery(path, folder.name)
+            }
+            Screen.MUSIC -> TransferDestination.Gallery("Music", "Music")
+            Screen.ALL_VIDEOS -> TransferDestination.Gallery("Movies", "Movies")
+            Screen.ALL_PHOTOS ->
+                TransferDestination.Gallery("Pictures", "Pictures")
+            else -> null
+        }
+
+    private fun showAudioMenu(item: AudioItem) {
+        val labels = arrayOf("চালাও", "কপি", "কাট", "Properties")
+        AlertDialog.Builder(this)
+            .setTitle(item.title)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> openAudioPlayer(listOf(item), 0)
+                    1 -> transferController.startCopyCut(
+                        FileTransferLogic.Mode.COPY,
+                        listOf(audioTransferItem(item))
+                    )
+                    2 -> transferController.startCopyCut(
+                        FileTransferLogic.Mode.CUT,
+                        listOf(audioTransferItem(item))
+                    )
+                    3 -> AlertDialog.Builder(this)
+                        .setTitle(R.string.properties_title)
+                        .setMessage(
+                            "${item.title}\n${item.artist}\n" +
+                                "${FormatUtils.fileSize(item.sizeBytes)}  •  " +
+                                FormatUtils.duration(item.durationMs) +
+                                if (item.relativePath.isNotBlank()) {
+                                    "\n${item.relativePath}"
+                                } else ""
+                        )
+                        .setPositiveButton(R.string.ok, null)
+                        .show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     /**
      * Bottom-sheet menu exactly like the reference video: title on top, then
      * icon+label rows — File Transfer, Lock in Private Folder, Convert to
@@ -686,6 +893,16 @@ class MainActivity : AppCompatActivity() {
         })
 
         val rows = listOf(
+            Triple(R.drawable.ic_transfer, R.string.menu_copy) {
+                transferController.startCopyCut(
+                    FileTransferLogic.Mode.COPY, listOf(videoTransferItem(video))
+                )
+            },
+            Triple(R.drawable.ic_cut, R.string.menu_cut_file) {
+                transferController.startCopyCut(
+                    FileTransferLogic.Mode.CUT, listOf(videoTransferItem(video))
+                )
+            },
             Triple(R.drawable.ic_transfer, R.string.menu_file_transfer) {
                 shareVideoFile(video)
             },
@@ -1087,6 +1304,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPhotoMenu(photo: PhotoItem) {
         val labels = arrayOf(
+            getString(R.string.menu_copy),
+            getString(R.string.menu_cut_file),
             getString(R.string.menu_share),
             getString(R.string.menu_lock_private),
             getString(R.string.menu_properties),
@@ -1096,10 +1315,18 @@ class MainActivity : AppCompatActivity() {
             .setTitle(photo.title)
             .setItems(labels) { _, which ->
                 when (which) {
-                    0 -> sharePhotoFile(photo)
-                    1 -> lockPhotoInPrivateFolder(photo)
-                    2 -> showPhotoProperties(photo)
-                    3 -> confirmDeletePhoto(photo)
+                    0 -> transferController.startCopyCut(
+                        FileTransferLogic.Mode.COPY,
+                        listOf(photoTransferItem(photo))
+                    )
+                    1 -> transferController.startCopyCut(
+                        FileTransferLogic.Mode.CUT,
+                        listOf(photoTransferItem(photo))
+                    )
+                    2 -> sharePhotoFile(photo)
+                    3 -> lockPhotoInPrivateFolder(photo)
+                    4 -> showPhotoProperties(photo)
+                    5 -> confirmDeletePhoto(photo)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1272,6 +1499,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Photos section (v2.6): separate section showing only photos. */
     private fun openPhotos() {
+        if (selectionMode) exitSelection()
         screen = Screen.PHOTOS
         selectedPhotoFolder = null
         photoPermissionGranted = hasPhotoPermission()
@@ -1285,6 +1513,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openMusic() {
+        if (selectionMode) exitSelection()
         val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Manifest.permission.READ_MEDIA_AUDIO
         } else {
@@ -1306,13 +1535,22 @@ class MainActivity : AppCompatActivity() {
     /** v3.3: stamp watched/unseen on every video from WatchedStore. */
     private fun applyWatched() {
         val keys = WatchedStore(this).watchedKeys()
+        var changed = false
         allVideos.forEach { video ->
-            video.watched = com.asazex.player.util.UnseenLogic.isWatched(
+            val watched = com.asazex.player.util.UnseenLogic.isWatched(
                 video.id, video.relativePath, video.title, keys
             )
+            if (video.watched != watched) {
+                video.watched = watched
+                changed = true
+            }
         }
-        foldersDirty = true
-        sortedAllCache = null
+        // v3.8 speed: regroup/re-sort folders only when a NEW badge
+        // actually changed, not on every resume.
+        if (changed) {
+            foldersDirty = true
+            sortedAllCache = null
+        }
     }
 
     private fun loadVideos() {
@@ -1320,12 +1558,14 @@ class MainActivity : AppCompatActivity() {
         binding.progress.visibility = View.VISIBLE
         binding.emptyContainer.visibility = View.GONE
         executor.execute {
+            val generation = VideoRepository.mediaGeneration(this)
             val videos = try {
-                VideoRepository.queryAllVideos(contentResolver)
+                PerfLog.timed("loadVideos") {
+                    VideoRepository.queryAllVideos(contentResolver, generation)
+                }
             } catch (e: SecurityException) {
                 emptyList()
             }
-            val generation = VideoRepository.mediaGeneration(this)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 lastMediaGeneration = generation
@@ -1347,7 +1587,9 @@ class MainActivity : AppCompatActivity() {
         binding.progress.visibility = View.VISIBLE
         executor.execute {
             val audio = try {
-                VideoRepository.queryAllAudio(contentResolver)
+                PerfLog.timed("loadAudio") {
+                    VideoRepository.queryAllAudio(contentResolver)
+                }
             } catch (e: SecurityException) {
                 emptyList()
             }
@@ -1368,7 +1610,9 @@ class MainActivity : AppCompatActivity() {
         binding.emptyContainer.visibility = View.GONE
         executor.execute {
             val photos = try {
-                PhotoRepository.queryAllPhotos(contentResolver)
+                PerfLog.timed("loadPhotos") {
+                    PhotoRepository.queryAllPhotos(contentResolver)
+                }
             } catch (e: SecurityException) {
                 emptyList()
             }
@@ -1442,7 +1686,7 @@ class MainActivity : AppCompatActivity() {
                 grouped
             } else {
                 SettingsLogic.filterHiddenFolders(
-                    grouped, AppSettings(this).hiddenFolders
+                    grouped, appSettings.hiddenFolders
                 ) { it.name }
             }
             cachedFolders = sortedFolders(visible)
@@ -1594,7 +1838,7 @@ class MainActivity : AppCompatActivity() {
                 selectedPhotoFolder?.name ?: getString(R.string.title_photos)
         }
         binding.resumeFab.visibility =
-            if (isPhotoScreen() || !AppSettings(this).showFab) View.GONE
+            if (isPhotoScreen() || !appSettings.showFab) View.GONE
             else View.VISIBLE
         binding.searchInput.hint = getString(
             if (isPhotoScreen()) R.string.photo_search_hint else R.string.search_hint
@@ -1615,6 +1859,7 @@ class MainActivity : AppCompatActivity() {
 
         when (screen) {
             Screen.FOLDERS -> {
+                visibleTransferItems = emptyMap()
                 val list = folders().filter {
                     query.isBlank() || it.name.contains(query, ignoreCase = true)
                 }
@@ -1639,6 +1884,8 @@ class MainActivity : AppCompatActivity() {
                             it.artist.contains(query, ignoreCase = true)
                     }
                 )
+                visibleTransferItems =
+                    list.associate { "a${it.id}" to audioTransferItem(it) }
                 setRecycler("music", false, audioAdapter)
                 audioAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -1653,6 +1900,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             Screen.PHOTOS -> {
+                visibleTransferItems = emptyMap()
                 // Photo folders only (All Photos first); search filters
                 // folder names, and matching photo names open via All Photos.
                 val list = photoFolders().filter { folder ->
@@ -1678,6 +1926,8 @@ class MainActivity : AppCompatActivity() {
                 val base = selectedPhotoFolder?.photos ?: emptyList()
                 val list = if (query.isBlank()) base
                 else base.filter { it.title.contains(query, ignoreCase = true) }
+                visibleTransferItems =
+                    list.associate { "p${it.id}" to photoTransferItem(it) }
                 setRecycler("photos-grid", true, photoAdapter)
                 photoAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -1712,6 +1962,8 @@ class MainActivity : AppCompatActivity() {
                     videoAdapter.gridMode = gridMode
                     recyclerKey = ""
                 }
+                visibleTransferItems =
+                    list.associate { "v${it.id}" to videoTransferItem(it) }
                 setRecycler("videos-$gridMode", gridMode, videoAdapter)
                 videoAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -1725,6 +1977,14 @@ class MainActivity : AppCompatActivity() {
                     hideEmpty()
                 }
             }
+        }
+        afterRender()
+    }
+
+    private fun afterRender() {
+        syncAdapterSelection()
+        if (!selectionMode && ::transferController.isInitialized) {
+            transferController.refreshPasteBar()
         }
     }
 
@@ -1757,11 +2017,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openAudioPlayer(audio: List<AudioItem>, index: Int) {
-        val intent = Intent(this, PlayerActivity::class.java).apply {
-            putExtra(PlayerActivity.EXTRA_VIDEO_IDS, audio.map { it.id }.toLongArray())
-            putExtra(PlayerActivity.EXTRA_TITLES, audio.map { it.title }.toTypedArray())
-            putExtra(PlayerActivity.EXTRA_INDEX, index)
-            putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_AUDIO)
+        // v3.8: proper music screen, not the black video player.
+        val intent = Intent(this, AudioPlayerActivity::class.java).apply {
+            putExtra(
+                AudioPlayerActivity.EXTRA_URIS,
+                audio.map { it.uri.toString() }.toTypedArray()
+            )
+            putExtra(
+                AudioPlayerActivity.EXTRA_TITLES,
+                audio.map { it.title }.toTypedArray()
+            )
+            putExtra(
+                AudioPlayerActivity.EXTRA_ARTISTS,
+                audio.map { it.artist }.toTypedArray()
+            )
+            putExtra(
+                AudioPlayerActivity.EXTRA_ALBUMS,
+                audio.map { it.album }.toTypedArray()
+            )
+            putExtra(
+                AudioPlayerActivity.EXTRA_FOLDERS,
+                audio.map { it.folderName }.toTypedArray()
+            )
+            putExtra(AudioPlayerActivity.EXTRA_INDEX, index)
+            putExtra(AudioPlayerActivity.EXTRA_IS_VAULT, false)
         }
         startActivity(intent)
     }

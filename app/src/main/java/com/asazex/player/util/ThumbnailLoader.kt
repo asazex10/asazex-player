@@ -2,6 +2,7 @@ package com.asazex.player.util
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -12,6 +13,9 @@ import android.util.Size
 import android.widget.ImageView
 import com.asazex.player.model.PhotoItem
 import com.asazex.player.model.VideoItem
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
@@ -60,9 +64,87 @@ object ThumbnailLoader {
         load(resolver, photo.uri, "p${photo.id}", photo.id, imageView, isImage = true)
     }
 
-    /** Forget a view that is being recycled so stale results are dropped. */
+    /**
+     * Forget a view that is being recycled: stale results are dropped
+     * and the view leaves the waiter list, so off-screen loads do not
+     * keep recycled holders (or deliver to them) — v3.8 speed.
+     */
     fun cancel(imageView: ImageView) {
+        val key = imageView.tag as? String
         imageView.tag = null
+        if (key != null) {
+            pending[key]?.remove(imageView)
+            if (pending[key]?.isEmpty() == true) {
+                // Keep the entry: the decode is already running and
+                // will populate the caches for the next bind.
+            }
+        }
+    }
+
+    // v3.8 disk cache: thumbnails survive app restarts, so scrolling
+    // the folder/video/photo lists after reopening does not re-decode
+    // everything through MediaStore again.
+    @Volatile private var diskDir: File? = null
+
+    fun initDiskCache(cacheDir: File) {
+        if (diskDir != null) return
+        executor.execute {
+            try {
+                val dir = File(cacheDir, "thumbs").apply { mkdirs() }
+                // Bound the cache: drop oldest files past ~24MB.
+                val files = dir.listFiles()?.sortedBy { it.lastModified() }
+                    ?: emptyList()
+                var total = files.sumOf { it.length() }
+                for (file in files) {
+                    if (total <= 24L * 1024 * 1024) break
+                    total -= file.length()
+                    file.delete()
+                }
+                diskDir = dir
+            } catch (e: Exception) {
+                // Disk cache is best-effort.
+            }
+        }
+    }
+
+    private fun diskFile(cacheKey: String): File? {
+        val dir = diskDir ?: return null
+        val hash = MessageDigest.getInstance("MD5")
+            .digest(cacheKey.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return File(dir, "$hash.jpg")
+    }
+
+    private fun readDisk(cacheKey: String, targetW: Int, targetH: Int): Bitmap? {
+        val file = diskFile(cacheKey) ?: return null
+        if (!file.isFile) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= targetW &&
+                bounds.outHeight / (sample * 2) >= targetH
+            ) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun writeDisk(cacheKey: String, bitmap: Bitmap) {
+        try {
+            val file = diskFile(cacheKey) ?: return
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            }
+        } catch (e: Exception) {
+            // Best effort.
+        }
     }
 
     private fun load(
@@ -110,7 +192,7 @@ object ThumbnailLoader {
             else (defaultH * density).toInt()).coerceAtMost(384)
 
         executor.execute {
-            val bitmap = try {
+            val bitmap = readDisk(cacheKey, targetW, targetH) ?: try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     resolver.loadThumbnail(uri, Size(targetW, targetH), null)
                 } else if (isImage) {
@@ -133,7 +215,10 @@ object ThumbnailLoader {
             } catch (e: Exception) {
                 null
             }
-            if (bitmap != null) cache.put(cacheKey, bitmap)
+            if (bitmap != null) {
+                cache.put(cacheKey, bitmap)
+                writeDisk(cacheKey, bitmap)
+            }
             mainHandler.post {
                 if (bitmap == null) {
                     failedAt[cacheKey] = System.currentTimeMillis()

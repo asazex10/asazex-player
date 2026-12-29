@@ -70,6 +70,11 @@
             android:exported="false" />
 
         <activity
+            android:name=".AudioPlayerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
+        <activity
             android:name=".PhotoViewActivity"
             android:exported="false" />
             <provider

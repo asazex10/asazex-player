@@ -10,9 +10,11 @@ import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VaultEntry
@@ -31,17 +33,66 @@ class VaultAdapter(
     private val onClick: (VaultItem) -> Unit,
     private val onMenu: (VaultItem, View) -> Unit,
     private val onFolderClick: (VaultFolderItem) -> Unit = {},
-    private val onFolderMenu: (VaultFolderItem, View) -> Unit = { _, _ -> }
+    private val onFolderMenu: (VaultFolderItem, View) -> Unit = { _, _ -> },
+    private val onLongClick: (VaultItem) -> Unit = {},
+    private val onToggleSelect: (VaultItem) -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+    var selectionMode: Boolean = false
+    var selectedKeys: Set<String> = emptySet()
+
+    private fun bindSelection(check: CheckBox?, item: VaultItem) {
+        check?.visibility = if (selectionMode) View.VISIBLE else View.GONE
+        check?.isChecked = item.file.absolutePath in selectedKeys
+    }
 
     private var entries: List<VaultEntry> = emptyList()
 
     /** Photo section shows grid cells; everything else rows. */
     var gridMode: Boolean = false
 
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long = when (val e = entries[position]) {
+        is VaultEntry.Folder -> e.folder.dir.absolutePath.hashCode().toLong()
+        is VaultEntry.FileEntry -> e.item.file.absolutePath.hashCode().toLong()
+    }
+
+    private fun entryKey(e: VaultEntry): String = when (e) {
+        is VaultEntry.Folder -> "folder:" + e.folder.dir.absolutePath
+        is VaultEntry.FileEntry -> "file:" + e.item.file.absolutePath
+    }
+
     fun submitEntries(list: List<VaultEntry>) {
+        val old = entries
+        if (old === list) return
+        // v3.8 speed: DiffUtil instead of notifyDataSetChanged, so
+        // refresh/search does not rebind (and re-thumbnail) every row.
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = list.size
+            override fun areItemsTheSame(o: Int, n: Int) =
+                entryKey(old[o]) == entryKey(list[n])
+            override fun areContentsTheSame(o: Int, n: Int): Boolean {
+                val a = old[o]; val b = list[n]
+                return when {
+                    a is VaultEntry.Folder && b is VaultEntry.Folder ->
+                        a.folder.name == b.folder.name &&
+                            a.folder.fileCount == b.folder.fileCount &&
+                            a.folder.unseenCount == b.folder.unseenCount
+                    a is VaultEntry.FileEntry && b is VaultEntry.FileEntry ->
+                        a.item.displayName == b.item.displayName &&
+                            a.item.unseen == b.item.unseen &&
+                            a.item.outsideExists == b.item.outsideExists &&
+                            a.item.sizeBytes == b.item.sizeBytes
+                    else -> false
+                }
+            }
+        })
         entries = list
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     fun submitList(list: List<VaultItem>) =
@@ -109,7 +160,7 @@ class VaultAdapter(
         holder.srtBadge.visibility = View.GONE
         holder.resumeProgress.visibility = View.GONE
         val ctx = holder.itemView.context
-        val sizeText = FormatUtils.fileSize(item.file.length())
+        val sizeText = FormatUtils.fileSize(item.sizeBytes)
         holder.subtitle.visibility = View.VISIBLE
         holder.subtitle.text = if (item.outsideExists) {
             ctx.getString(R.string.vault_outside_exists_warn) + "  •  " + sizeText
@@ -123,8 +174,11 @@ class VaultAdapter(
             )
         )
         bindThumbAndDuration(item, holder.thumbnail, holder.duration)
-        holder.itemView.setOnClickListener { onClick(item) }
-        holder.itemView.setOnLongClickListener { onMenu(item, holder.menuButton); true }
+        bindSelection(holder.selectCheck, item)
+        holder.itemView.setOnClickListener {
+            if (selectionMode) onToggleSelect(item) else onClick(item)
+        }
+        holder.itemView.setOnLongClickListener { onLongClick(item); true }
         holder.menuButton.setOnClickListener { onMenu(item, it) }
     }
 
@@ -134,8 +188,11 @@ class VaultAdapter(
         holder.newLabel.visibility =
             if (item.unseen && item.isVideo) View.VISIBLE else View.GONE
         bindThumbAndDuration(item, holder.thumbnail, null)
-        holder.itemView.setOnClickListener { onClick(item) }
-        holder.itemView.setOnLongClickListener { onMenu(item, holder.menuButton); true }
+        bindSelection(holder.selectCheck, item)
+        holder.itemView.setOnClickListener {
+            if (selectionMode) onToggleSelect(item) else onClick(item)
+        }
+        holder.itemView.setOnLongClickListener { onLongClick(item); true }
         holder.menuButton.setOnClickListener { onMenu(item, it) }
     }
 
@@ -181,6 +238,7 @@ class VaultAdapter(
             }
             return
         }
+        if (!durationInFlight.add(key)) return
         executor.execute {
             val ms = try {
                 val retriever = MediaMetadataRetriever()
@@ -194,6 +252,7 @@ class VaultAdapter(
                 0L
             }
             durationCache.put(key, ms)
+            durationInFlight.remove(key)
             if (ms > 0) {
                 mainHandler.post {
                     if (durationView.tag == key) {
@@ -221,7 +280,7 @@ class VaultAdapter(
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(item.file.absolutePath, bounds)
                     var sample = 1
-                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 512) {
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) {
                         sample *= 2
                     }
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -255,6 +314,7 @@ class VaultAdapter(
         val srtBadge: TextView = view.findViewById(R.id.srtBadge)
         val subtitle: TextView = view.findViewById(R.id.subtitle)
         val menuButton: ImageButton = view.findViewById(R.id.menuButton)
+        val selectCheck: CheckBox? = view.findViewById(R.id.selectCheck)
     }
 
     class GridHolder(view: View) : RecyclerView.ViewHolder(view) {
@@ -263,6 +323,7 @@ class VaultAdapter(
         val newLabel: TextView = view.findViewById(R.id.newLabel)
         val menuButton: ImageButton = view.findViewById(R.id.menuButton)
         val title: TextView = view.findViewById(R.id.title)
+        val selectCheck: CheckBox? = view.findViewById(R.id.selectCheck)
     }
 
     companion object {
@@ -276,5 +337,7 @@ class VaultAdapter(
                 value.byteCount / 1024
         }
         private val durationCache = LruCache<String, Long>(256)
+        private val durationInFlight =
+            java.util.Collections.synchronizedSet(mutableSetOf<String>())
     }
 }

@@ -330,4 +330,8 @@ See all your phones from one place. Each phone keeps its own Privacy Gmail; acce
     <string name="vault_one_file">1 file</string>
     <string name="vault_restored_to">বাইরে বের করা হয়েছে — গ্যালারিতে দেখা যাবে: %1$s</string>
     <string name="vault_restore_failed_title">Restore হয়নি</string>
+    <string name="menu_copy">কপি</string>
+    <string name="menu_cut_file">কাট</string>
+    <string name="menu_paste">পেস্ট</string>
+    <string name="select_all">সব সিলেক্ট</string>
 </resources>

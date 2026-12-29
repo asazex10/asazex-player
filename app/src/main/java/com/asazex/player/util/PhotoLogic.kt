@@ -22,7 +22,8 @@ object PhotoLogic {
         val width: Int,
         val height: Int,
         val mimeType: String = "",
-        val dateAddedSec: Long = 0L
+        val dateAddedSec: Long = 0L,
+        val relativePath: String = ""
     ) {
         val isGif: Boolean
             get() = mimeType.equals("image/gif", ignoreCase = true) ||

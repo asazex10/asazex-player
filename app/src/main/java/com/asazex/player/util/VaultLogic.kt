@@ -79,6 +79,16 @@ object VaultLogic {
     fun folderDisplayName(dir: File): String =
         dir.name.removePrefix(FOLDER_PREFIX)
 
+    /**
+     * Folder name+dir only, no file counting (v3.8 speed): callers
+     * that list each folder's files anyway count from that one scan
+     * instead of listing every folder twice per refresh.
+     */
+    fun listFolderDirs(vaultRoot: File): List<Pair<String, File>> =
+        (vaultRoot.listFiles()?.filter { isFolderDir(it) } ?: emptyList())
+            .map { folderDisplayName(it) to it }
+            .sortedBy { it.first.lowercase() }
+
     /** All vault folders, name-sorted, with their hidden-file counts. */
     fun listFolders(vaultRoot: File): List<VaultFolder> {
         val dirs = vaultRoot.listFiles()?.filter { isFolderDir(it) } ?: return emptyList()

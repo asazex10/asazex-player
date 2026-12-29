@@ -29,10 +29,11 @@ object PhotoRepository {
             MediaStore.Images.Media.MIME_TYPE
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Images.Media.RELATIVE_PATH)
             projection.add(MediaStore.Images.Media.IS_PENDING)
             projection.add(MediaStore.Images.Media.IS_TRASHED)
-            @Suppress("DEPRECATION")
-            projection.add(MediaStore.Images.Media.DATA)
+            // v3.8 speed: no DATA / per-row File.exists() (see
+            // VideoRepository) — that stat per photo made Photos slow.
         }
         val photos = mutableListOf<PhotoItem>()
         resolver.query(
@@ -64,18 +65,16 @@ object PhotoRepository {
             } else {
                 -1
             }
-            val dataCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                @Suppress("DEPRECATION")
-                cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+            val relCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
             } else {
                 -1
             }
             while (cursor.moveToNext()) {
                 if (pendingCol >= 0 && cursor.getInt(pendingCol) != 0) continue
                 if (trashedCol >= 0 && cursor.getInt(trashedCol) != 0) continue
-                val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
                 if (VideoRepository.isBrokenRow(
-                        cursor.getLong(sizeCol), dataPath
+                        cursor.getLong(sizeCol), null
                     )
                 ) continue
                 val id = cursor.getLong(idCol)
@@ -92,7 +91,10 @@ object PhotoRepository {
                             width = cursor.getInt(widthCol),
                             height = cursor.getInt(heightCol),
                             mimeType = cursor.getString(mimeCol) ?: "",
-                            dateAddedSec = cursor.getLong(addedCol)
+                            dateAddedSec = cursor.getLong(addedCol),
+                            relativePath = if (relCol >= 0) {
+                                cursor.getString(relCol) ?: ""
+                            } else ""
                         ),
                         uri = ContentUris.withAppendedId(collection, id)
                     )

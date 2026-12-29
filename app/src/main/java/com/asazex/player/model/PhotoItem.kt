@@ -20,6 +20,7 @@ data class PhotoItem(
     val mimeType: String get() = meta.mimeType
     val isGif: Boolean get() = meta.isGif
     val isNew: Boolean get() = meta.isNew
+    val relativePath: String get() = meta.relativePath
 
     /** Precomputed info line so binding/viewing does no formatting. */
     val infoText: String = buildString {
@@ -38,6 +39,7 @@ data class PhotoFolder(
     val photos: List<PhotoItem>
 ) {
     val cover: PhotoItem get() = photos.first()
-    val newCount: Int get() = photos.count { it.isNew }
+    /** v3.8 speed: counted once at build, not per bind. */
+    val newCount: Int = photos.count { it.isNew }
     val isAllPhotos: Boolean get() = bucketId == PhotoLogic.ALL_PHOTOS_BUCKET_ID
 }
