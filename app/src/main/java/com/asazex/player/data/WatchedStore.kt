@@ -14,15 +14,23 @@ class WatchedStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     init {
-        if (!prefs.getBoolean(KEY_MIGRATED, false)) {
-            val playback = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
-            val recent = playback.getString("recent_ids", null)
-                ?.split(",")?.mapNotNull { it.toLongOrNull() } ?: emptyList()
-            val keys = UnseenLogic.migrationKeys(recent, playback.all.keys)
+        // v4.0: merge recent/resume into watched on EVERY start, not
+        // only the first v3.3 run. Videos watched before the unseen
+        // system (or in an older install whose migration ran before
+        // any recent list existed) otherwise stay NEW forever and
+        // the folder badge equals the total count.
+        val playback = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        val recent = playback.getString("recent_ids", null)
+            ?.split(",")?.mapNotNull { it.toLongOrNull() } ?: emptyList()
+        val migrated = UnseenLogic.migrationKeys(recent, playback.all.keys)
+        val current = watchedKeys()
+        if (!prefs.getBoolean(KEY_MIGRATED, false) ||
+            !current.containsAll(migrated)
+        ) {
             prefs.edit()
-                .putStringSet(KEY_WATCHED, keys)
+                .putStringSet(KEY_WATCHED, current + migrated)
                 .putBoolean(KEY_MIGRATED, true)
-                .apply()
+                .commit()
         }
     }
 
@@ -37,7 +45,8 @@ class WatchedStore(context: Context) {
         if (add.isEmpty()) return
         val keys = watchedKeys().toMutableSet()
         if (keys.addAll(add)) {
-            prefs.edit().putStringSet(KEY_WATCHED, keys).apply()
+            // commit: badge drop must survive an immediate restart/kill.
+            prefs.edit().putStringSet(KEY_WATCHED, keys).commit()
         }
     }
 
@@ -47,7 +56,24 @@ class WatchedStore(context: Context) {
     fun markWatchedKey(key: String) {
         if (key.isBlank()) return
         val keys = watchedKeys().toMutableSet()
-        if (keys.add(key)) prefs.edit().putStringSet(KEY_WATCHED, keys).apply()
+        if (keys.add(key)) {
+            prefs.edit().putStringSet(KEY_WATCHED, keys).commit()
+        }
+    }
+
+    /**
+     * v4.0: mark many videos watched at once (one folder, or all
+     * videos from Settings) so inflated badges can be cleared.
+     * Returns how many entries were passed in.
+     */
+    fun markAllWatched(
+        entries: List<Triple<Long, String, String>>
+    ): Int {
+        if (entries.isEmpty()) return 0
+        val keys = watchedKeys().toMutableSet()
+        keys.addAll(UnseenLogic.keysForAll(entries))
+        prefs.edit().putStringSet(KEY_WATCHED, keys).commit()
+        return entries.size
     }
 
     companion object {

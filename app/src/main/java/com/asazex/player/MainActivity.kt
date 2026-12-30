@@ -149,7 +149,7 @@ class MainActivity : AppCompatActivity() {
             screen = Screen.FOLDER_VIDEOS
             render()
         },
-        onLongClick = { folder -> confirmHideFolder(folder) }
+        onLongClick = { folder -> showFolderLongPressMenu(folder) }
     )
     private val audioAdapter = AudioAdapter(
         onClick = { audio, index -> openAudioPlayer(audio, index) },
@@ -615,6 +615,43 @@ class MainActivity : AppCompatActivity() {
         val recentId = playbackStore.getRecentIds().firstOrNull()
         folderAdapter.highlightBucketId =
             allVideos.firstOrNull { it.id == recentId }?.bucketId
+    }
+
+    /**
+     * v4.0: long-press a folder — mark all its videos watched
+     * (clears the red badge) or hide the folder, as before.
+     */
+    private fun showFolderLongPressMenu(folder: VideoFolder) {
+        val unseen = folder.newCount
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setItems(
+                arrayOf(
+                    "সব ভিডিও দেখা হয়েছে ধরো" +
+                        if (unseen > 0) " (লাল সংখ্যা $unseen মুছবে)" else "",
+                    "ফোল্ডার লুকাও"
+                )
+            ) { _, which ->
+                if (which == 0) markFolderWatched(folder)
+                else confirmHideFolder(folder)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun markFolderWatched(folder: VideoFolder) {
+        WatchedStore(this).markAllWatched(
+            folder.videos.map { Triple(it.id, it.relativePath, it.title) }
+        )
+        folder.videos.forEach { it.watched = true }
+        foldersDirty = true
+        sortedAllCache = null
+        render()
+        Toast.makeText(
+            this,
+            "${folder.name}-এর সব ভিডিও দেখা হয়েছে ধরা হলো",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun confirmHideFolder(folder: VideoFolder) {
@@ -2287,6 +2324,10 @@ class MainActivity : AppCompatActivity() {
                 videos.map { it.uri.toString() }.toTypedArray()
             )
             putExtra(PlayerActivity.EXTRA_TITLES, videos.map { it.title }.toTypedArray())
+            putExtra(
+                PlayerActivity.EXTRA_PATHS,
+                videos.map { it.relativePath }.toTypedArray()
+            )
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_VIDEO)
         }

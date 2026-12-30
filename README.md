@@ -26,6 +26,14 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v4.0** — Camera glyph only on the real Camera folder (DCIM and
+  others plain). Red folder badge is unseen-only: recent/resume
+  history is merged into the watched set on every start (not just
+  the first v3.3 run), watching stores id + path keys and persists
+  immediately, next/prev counts as recent. Long-press a folder or
+  Settings > List > "সব ভিডিও দেখা হয়েছে ধরো" marks videos watched
+  and clears NEW labels / red badges.
+
 - **v3.9** — Reference-video system: selection mode with top bar
   (X, "1 / 26 Selected", play, info, 3-dot with Select all / Invert /
   Share / Properties) and bottom toolbar (select-all, Move, Copy,

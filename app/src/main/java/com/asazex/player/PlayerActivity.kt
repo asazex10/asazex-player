@@ -114,6 +114,9 @@ class PlayerActivity : AppCompatActivity() {
     private var videoIds: LongArray = LongArray(0)
     private var directUris: Array<String> = emptyArray()
     private var directTitles: Array<String> = emptyArray()
+    // v4.0: relative paths alongside ids/titles, so watched marking
+    // stores the path fallback key too (survives MediaStore id change).
+    private var videoPaths: Array<String> = emptyArray()
     // Direct = vault files (URIs only, no MediaStore ids). The gallery
     // passes ids AND uris (v2.3, so mkv/ts/etc. from MediaStore.Files
     // keep their correct URI); that is not direct/vault playback.
@@ -275,14 +278,23 @@ class PlayerActivity : AppCompatActivity() {
             watchedIndex = index
             watchedPlayedMs = 0L
             watchedMarked = false
+            // v4.0: next/prev/auto-advance also counts as recent, so
+            // migration and the cyan last-played folder stay right.
+            videoIds.getOrNull(index)?.let { id ->
+                if (id > 0) store.addRecent(id)
+            }
         }
         if (watchedMarked) return
         if (p.isPlaying) watchedPlayedMs += 500L
         val finished = p.playbackState == Player.STATE_ENDED
         if (UnseenLogic.shouldMarkWatched(watchedPlayedMs, finished)) {
             val id = videoIds.getOrNull(index)
-            if (id != null) {
-                WatchedStore(this).markWatched(id)
+            if (id != null && id > 0) {
+                WatchedStore(this).markWatched(
+                    id,
+                    videoPaths.getOrNull(index).orEmpty(),
+                    directTitles.getOrNull(index).orEmpty()
+                )
             } else {
                 // v3.6: vault file (no MediaStore id) — path key so its
                 // NEW label and the Privacy folder badge drop too.
@@ -361,6 +373,7 @@ class PlayerActivity : AppCompatActivity() {
         videoIds = intent.getLongArrayExtra(EXTRA_VIDEO_IDS) ?: LongArray(0)
         directUris = intent.getStringArrayExtra(EXTRA_URIS) ?: emptyArray()
         directTitles = intent.getStringArrayExtra(EXTRA_TITLES) ?: emptyArray()
+        videoPaths = intent.getStringArrayExtra(EXTRA_PATHS) ?: emptyArray()
         // v3.1: "stream_url" (+ optional "stream_title") plays that URL
         // as a single item, overriding any id/uri lists.
         val streamExtra = intent.getStringExtra(EXTRA_STREAM_URL)?.trim()
@@ -3690,6 +3703,7 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_MEDIA_TYPE = "extra_media_type"
         const val EXTRA_URIS = "extra_uris"
         const val EXTRA_TITLES = "extra_titles"
+        const val EXTRA_PATHS = "extra_paths"
         const val EXTRA_SUBTITLE_URI = "extra_subtitle_uri"
         const val EXTRA_SUBTITLE_NAME = "extra_subtitle_name"
         const val EXTRA_STREAM_URL = "stream_url"

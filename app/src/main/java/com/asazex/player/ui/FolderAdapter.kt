@@ -77,8 +77,9 @@ class FolderAdapter(
         } else {
             holder.newBadge.visibility = View.GONE
         }
-        val isCamera = folder.name.equals("Camera", ignoreCase = true) ||
-            folder.name.equals("DCIM", ignoreCase = true)
+        // v4.0: glyph only on the real Camera folder, not DCIM.
+        val isCamera = com.asazex.player.util.UnseenLogic
+            .isCameraFolder(folder.name)
         holder.cameraGlyph.visibility = if (isCamera) View.VISIBLE else View.GONE
         holder.itemView.setOnClickListener { onClick(folder) }
         holder.itemView.setOnLongClickListener {

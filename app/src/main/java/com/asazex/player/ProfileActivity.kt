@@ -227,6 +227,10 @@ class ProfileActivity : AppCompatActivity() {
                 PlayerActivity.EXTRA_TITLES,
                 videos.map { it.title }.toTypedArray()
             )
+            putExtra(
+                PlayerActivity.EXTRA_PATHS,
+                videos.map { it.relativePath }.toTypedArray()
+            )
             putExtra(PlayerActivity.EXTRA_INDEX, index)
             putExtra(PlayerActivity.EXTRA_MEDIA_TYPE, PlayerActivity.MEDIA_VIDEO)
         }

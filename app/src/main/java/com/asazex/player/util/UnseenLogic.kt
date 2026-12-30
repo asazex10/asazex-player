@@ -64,6 +64,23 @@ object UnseenLogic {
         return keys
     }
 
+    /**
+     * v4.0: camera glyph ONLY on the actual Camera folder (the
+     * DCIM/Camera bucket shows as "Camera"). DCIM itself and every
+     * other folder stay plain, like the reference.
+     */
+    fun isCameraFolder(folderName: String): Boolean =
+        folderName.trim().equals("Camera", ignoreCase = true)
+
+    /** Keys for marking many videos watched at once (folder / all). */
+    fun keysForAll(
+        entries: List<Triple<Long, String, String>>
+    ): Set<String> {
+        val keys = mutableSetOf<String>()
+        entries.forEach { (id, path, title) -> keys.addAll(keysFor(id, path, title)) }
+        return keys
+    }
+
     /** Keys to store when a video is watched (id + path fallback). */
     fun keysFor(id: Long, relativePath: String, title: String): Set<String> {
         val keys = mutableSetOf<String>()

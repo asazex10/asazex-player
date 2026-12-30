@@ -18,6 +18,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.asazex.player.data.AppSettings
 import com.asazex.player.data.VaultAccountStore
+import com.asazex.player.data.VideoRepository
+import com.asazex.player.data.WatchedStore
 import com.asazex.player.util.SettingsLogic
 
 /**
@@ -266,6 +268,31 @@ class SettingsActivity : AppCompatActivity() {
 
     // ----- Sections -----
 
+    /** v4.0: clear every NEW label / red badge in one go. */
+    private fun markAllVideosWatched() {
+        Thread {
+            val count = try {
+                val videos = VideoRepository.queryAllVideos(contentResolver)
+                WatchedStore(this).markAllWatched(
+                    videos.map { Triple(it.id, it.relativePath, it.title) }
+                )
+            } catch (e: Exception) {
+                -1
+            }
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (count >= 0) {
+                        "হয়ে গেছে — ${count}টি ভিডিও দেখা হয়েছে ধরা হলো"
+                    } else {
+                        "করা যায়নি, আবার চেষ্টা করো"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
+    }
+
     private fun listSection() {
         sectionHeader("List", "তালিকা")
         switchRow(
@@ -285,6 +312,22 @@ class SettingsActivity : AppCompatActivity() {
                         "দেখলেই NEW চলে যাবে আর সংখ্যা এক কমে যাবে।"
                 )
                 .setPositiveButton("ঠিক আছে", null)
+                .show()
+        }
+        choiceRow(
+            "সব ভিডিও দেখা হয়েছে ধরো",
+            "সব ফোল্ডারের লাল সংখ্যা আর NEW মুছে যাবে",
+            ""
+        ) {
+            AlertDialog.Builder(this)
+                .setTitle("সব ভিডিও দেখা হয়েছে ধরো")
+                .setMessage(
+                    "সব ভিডিও দেখা হয়েছে বলে ধরা হবে। সব ফোল্ডারের " +
+                        "লাল সংখ্যা আর ভিডিওর NEW লেখা মুছে যাবে। " +
+                        "এরপর নতুন ভিডিও এলে আবার NEW আর লাল সংখ্যা আসবে।"
+                )
+                .setPositiveButton("হ্যাঁ, ধরো") { _, _ -> markAllVideosWatched() }
+                .setNegativeButton(R.string.cancel, null)
                 .show()
         }
         choiceRow(
