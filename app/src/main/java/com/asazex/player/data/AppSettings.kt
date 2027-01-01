@@ -2,6 +2,7 @@ package com.asazex.player.data
 
 import android.content.Context
 import android.graphics.Color
+import com.asazex.player.util.PersonalizeLogic
 import com.asazex.player.util.SettingsLogic
 
 /**
@@ -154,6 +155,17 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_KIDS_LOCK, false)
         set(v) = prefs.edit().putBoolean(KEY_KIDS_LOCK, v).apply()
 
+    // ----- v4.6 ঘুম পাহারা (sleep guard) -----
+    /** Face-down/covered 5s pauses + dims. No camera, no eye check. */
+    var sleepGuard: Boolean
+        get() = prefs.getBoolean(KEY_SLEEP_GUARD, false)
+        set(v) = prefs.edit().putBoolean(KEY_SLEEP_GUARD, v).apply()
+
+    /** true = resume by itself when uncovered; false = ask first. */
+    var sleepGuardAutoResume: Boolean
+        get() = prefs.getBoolean(KEY_SLEEP_GUARD_AUTO, true)
+        set(v) = prefs.edit().putBoolean(KEY_SLEEP_GUARD_AUTO, v).apply()
+
     var fastSeekSeconds: Int
         get() = SettingsLogic.validFastSeekSeconds(
             prefs.getInt(KEY_FAST_SEEK, 10)
@@ -214,6 +226,19 @@ class AppSettings(context: Context) {
         set(v) = prefs.edit()
             .putString(KEY_THEME, SettingsLogic.validTheme(v)).apply()
 
+    // ----- v4.7 নিজের মতো সাজানো: accent colour (রঙ বদলাও) -----
+    /** Default "blue" is exactly the pre-v4.7 look. */
+    var accentKey: String
+        get() = PersonalizeLogic.validAccentKey(
+            prefs.getString(KEY_ACCENT, null)
+        )
+        set(v) = prefs.edit()
+            .putString(KEY_ACCENT, PersonalizeLogic.validAccentKey(v))
+            .apply()
+
+    val accent: PersonalizeLogic.AccentTheme
+        get() = PersonalizeLogic.accentFor(accentKey)
+
     var quitButton: Boolean
         get() = prefs.getBoolean(KEY_QUIT, false)
         set(v) = prefs.edit().putBoolean(KEY_QUIT, v).apply()
@@ -264,6 +289,7 @@ class AppSettings(context: Context) {
         "sub_panel" to subtitlePanel,
         "preferred_sub_lang" to preferredSubLang,
         "theme" to theme,
+        "accent" to accentKey,
         "quit_button" to quitButton,
         "hidden_folders" to hiddenFolders.sorted()
     )
@@ -335,6 +361,9 @@ class AppSettings(context: Context) {
                     preferredSubLang = it; true
                 }
                 "theme" -> (value as? String)?.let { theme = it; true }
+                "accent" -> (value as? String)?.let {
+                    accentKey = it; true
+                }
                 "quit_button" -> (value as? Boolean)?.let { quitButton = it; true }
                 "hidden_folders" -> (value as? List<*>)?.let { list ->
                     hiddenFolders =
@@ -367,6 +396,8 @@ class AppSettings(context: Context) {
         private const val KEY_G_SEEK = "gesture_seek"
         private const val KEY_G_DOUBLE_TAP = "gesture_double_tap"
         private const val KEY_KIDS_LOCK = "kids_lock"
+        private const val KEY_SLEEP_GUARD = "sleep_guard"
+        private const val KEY_SLEEP_GUARD_AUTO = "sleep_guard_auto_resume"
         private const val KEY_FAST_SEEK = "fast_seek_seconds"
         private const val KEY_DECODER = "decoder"
         private const val KEY_BOOST_ON = "volume_boost_on"
@@ -379,6 +410,7 @@ class AppSettings(context: Context) {
         private const val KEY_SUB_PANEL = "sub_panel"
         private const val KEY_SUB_LANG = "preferred_sub_lang"
         private const val KEY_THEME = "theme"
+        private const val KEY_ACCENT = "accent_key"
         private const val KEY_QUIT = "quit_button"
         private const val KEY_VIEW_MODE = "view_mode"
         private const val KEY_SORT_FIELD = "sort_field"

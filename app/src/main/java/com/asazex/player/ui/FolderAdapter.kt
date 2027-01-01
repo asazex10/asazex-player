@@ -10,6 +10,9 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoFolder
+import com.asazex.player.util.PersonalizeLogic
+import com.asazex.player.util.ThumbnailLoader
+import java.io.File
 
 class FolderAdapter(
     private val onClick: (folder: VideoFolder) -> Unit,
@@ -28,6 +31,38 @@ class FolderAdapter(
         }
 
     private var folders: List<VideoFolder> = emptyList()
+
+    // v4.7 নিজের মতো সাজানো: accent + folder covers, opt-in only.
+    // Defaults reproduce the v4.6 row exactly.
+    var accent: PersonalizeLogic.AccentTheme =
+        PersonalizeLogic.accentFor(null)
+        set(value) {
+            if (field != value) {
+                field = value
+                @Suppress("NotifyDataSetChanged")
+                notifyDataSetChanged()
+            }
+        }
+
+    /**
+     * Folder covers by folder key, supplied by MainActivity from
+     * PersonalizeStore.allCoverFiles() so row binding does no
+     * prefs or disk work (v3.8 speed rule).
+     */
+    var coverFiles: Map<String, File> = emptyMap()
+        set(value) {
+            field = value
+            @Suppress("NotifyDataSetChanged")
+            notifyDataSetChanged()
+        }
+
+    private fun coverFileFor(folder: VideoFolder): File? {
+        if (coverFiles.isEmpty()) return null
+        val key = PersonalizeLogic.folderKey(
+            folder.videos.firstOrNull()?.relativePath, folder.name
+        )
+        return coverFiles[key]
+    }
 
     init {
         setHasStableIds(true)
@@ -62,7 +97,9 @@ class FolderAdapter(
         val folder = folders[position]
         holder.title.text = folder.name
         holder.title.setTextColor(
-            if (folder.bucketId == highlightBucketId) Color.parseColor("#4FC3F7")
+            if (folder.bucketId == highlightBucketId) {
+                Color.parseColor(accent.highlightHex)
+            }
             else Color.parseColor("#F5F8FB")
         )
         holder.count.text = if (folder.videos.size == 1) {
@@ -74,13 +111,46 @@ class FolderAdapter(
         if (newCount > 0) {
             holder.newBadge.text = newCount.toString()
             holder.newBadge.visibility = View.VISIBLE
+            // v4.7: badge follows the chosen accent; default blue
+            // keeps the red badge exactly as before.
+            holder.newBadge.backgroundTintList = if (accent.isDefault) {
+                null
+            } else {
+                android.content.res.ColorStateList.valueOf(
+                    Color.parseColor(accent.accentHex)
+                )
+            }
         } else {
             holder.newBadge.visibility = View.GONE
         }
-        // v4.0: glyph only on the real Camera folder, not DCIM.
-        val isCamera = com.asazex.player.util.UnseenLogic
-            .isCameraFolder(folder.name)
-        holder.cameraGlyph.visibility = if (isCamera) View.VISIBLE else View.GONE
+        // v4.7: the user's own folder cover replaces the folder
+        // picture (same 58x44 box, badge stays on top).
+        val cover = coverFileFor(folder)
+        if (cover != null) {
+            holder.folderIcon.scaleType = ImageView.ScaleType.CENTER_CROP
+            holder.folderIcon.clipToOutline = true
+            holder.folderIcon.background =
+                android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable
+                        .RECTANGLE
+                    cornerRadius = 8f *
+                        holder.itemView.resources.displayMetrics.density
+                    setColor(Color.parseColor("#232E3B"))
+                }
+            ThumbnailLoader.loadLocalFile(cover, holder.folderIcon)
+            holder.cameraGlyph.visibility = View.GONE
+        } else {
+            ThumbnailLoader.cancel(holder.folderIcon)
+            holder.folderIcon.clipToOutline = false
+            holder.folderIcon.background = null
+            holder.folderIcon.scaleType = ImageView.ScaleType.FIT_CENTER
+            holder.folderIcon.setImageResource(R.drawable.ic_folder_flat)
+            // v4.0: glyph only on the real Camera folder, not DCIM.
+            val isCamera = com.asazex.player.util.UnseenLogic
+                .isCameraFolder(folder.name)
+            holder.cameraGlyph.visibility =
+                if (isCamera) View.VISIBLE else View.GONE
+        }
         holder.itemView.setOnClickListener { onClick(folder) }
         holder.itemView.setOnLongClickListener {
             onLongClick(folder)
@@ -95,5 +165,6 @@ class FolderAdapter(
         val count: TextView = itemView.findViewById(R.id.count)
         val newBadge: TextView = itemView.findViewById(R.id.newBadge)
         val cameraGlyph: ImageView = itemView.findViewById(R.id.cameraGlyph)
+        val folderIcon: ImageView = itemView.findViewById(R.id.folderIcon)
     }
 }

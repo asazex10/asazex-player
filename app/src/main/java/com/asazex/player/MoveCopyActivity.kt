@@ -120,6 +120,10 @@ class MoveCopyActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_move_copy)
+        // v4.7 accent colour for primary buttons (default = unchanged).
+        com.asazex.player.ui.PersonalizeUi.tintAccentButtons(
+            findViewById(android.R.id.content), this
+        )
 
         mode = TransferClipboard.mode ?: FileTransferLogic.Mode.CUT
         sourceLabel = intent.getStringExtra(EXTRA_SOURCE_LABEL)

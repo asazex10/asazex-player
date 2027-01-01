@@ -1371,6 +1371,12 @@ class VaultActivity : AppCompatActivity() {
         popup.menu.add(0, 5, 4, R.string.vault_move_to_folder)
         popup.menu.add(0, 9, 5, R.string.menu_copy)
         popup.menu.add(0, 10, 6, R.string.menu_cut_file)
+        if (item.isVideo) {
+            // v4.2 ক্লিপ কাটো; clip screen warns it saves outside Privacy.
+            popup.menu.add(0, 11, 7, R.string.menu_clip_cut)
+            // v4.5 GIF বানাও; GIF screen warns it saves outside Privacy.
+            popup.menu.add(0, 12, 7, R.string.menu_gif)
+        }
         popup.menu.add(0, 6, 7, R.string.vault_menu_restore_out)
         if (item.outsideExists) {
             popup.menu.add(0, 7, 6, R.string.vault_cleanup_outside)
@@ -1393,6 +1399,28 @@ class VaultActivity : AppCompatActivity() {
                     transferController.startCopyCut(
                         FileTransferLogic.Mode.CUT,
                         listOf(vaultTransferItem(item))
+                    ); true
+                }
+                11 -> {
+                    startActivity(
+                        ClipActivity.intent(
+                            this,
+                            Uri.fromFile(item.file),
+                            item.displayName,
+                            0L,
+                            fromVault = true
+                        )
+                    ); true
+                }
+                12 -> {
+                    startActivity(
+                        GifActivity.intent(
+                            this,
+                            Uri.fromFile(item.file),
+                            item.displayName,
+                            0L,
+                            fromVault = true
+                        )
                     ); true
                 }
                 6 -> { restore(item); true }
@@ -1443,8 +1471,16 @@ class VaultActivity : AppCompatActivity() {
             .setTitle(R.string.vault_rename_title)
             .setView(container)
             .setPositiveButton(R.string.ok) { _, _ ->
-                val newName = input.text?.toString()?.trim().orEmpty()
-                if (newName.isNotBlank() && newName != item.displayName) {
+                // v4.7: same validation as gallery rename; the
+                // extension is kept so Restore still knows the type.
+                val plan = com.asazex.player.util.PersonalizeLogic
+                    .planRename(item.displayName, input.text?.toString())
+                if (!plan.ok) {
+                    Toast.makeText(
+                        this, plan.errorBengali, Toast.LENGTH_LONG
+                    ).show()
+                } else if (!plan.unchanged) {
+                    val newName = plan.displayName
                     val meta = VaultLogic.readMeta(item.file)
                     val updated = (meta ?: VaultLogic.VaultMeta(
                         displayName = item.displayName,

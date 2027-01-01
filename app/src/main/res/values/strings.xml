@@ -157,7 +157,7 @@
     <string name="collapse_tools">Fewer tools</string>
     <string name="menu_file_transfer">File Transfer</string>
     <string name="menu_lock_private">Lock in Private Folder</string>
-    <string name="menu_convert_mp3">Convert to MP3</string>
+    <string name="menu_convert_mp3">MP3 / শব্দ বের করো</string>
     <string name="menu_rename">Rename</string>
     <string name="menu_cut">Cut</string>
     <string name="menu_search_subtitle">Search Subtitle</string>
@@ -165,9 +165,10 @@
     <string name="menu_add_playlist">Add To Playlist</string>
     <string name="menu_delete">Delete</string>
     <string name="menu_playlists">Playlists</string>
-    <string name="converting_audio">Converting audio…</string>
-    <string name="convert_done_m4a">Saved to Music/NSPlayer as %1$s (M4A audio — Android cannot encode MP3, quality is the same).</string>
-    <string name="convert_failed">Convert failed: %1$s</string>
+    <string name="converting_audio">শব্দ বের হচ্ছে…</string>
+    <string name="convert_done_m4a">শব্দ সেভ হয়েছে Music/NSPlayer ফোল্ডারে: %1$s (.m4a, আসল মান)</string>
+    <string name="convert_done_mp3">MP3 সেভ হয়েছে Music/NSPlayer ফোল্ডারে: %1$s</string>
+    <string name="convert_failed">শব্দ বের করা যায়নি: %1$s</string>
     <string name="cutting_video">Cutting video…</string>
     <string name="cut_done">Clip saved to Movies/NSPlayer as %1$s</string>
     <string name="cut_failed">Cut failed: %1$s</string>
@@ -332,6 +333,11 @@ See all your phones from one place. Each phone keeps its own Privacy Gmail; acce
     <string name="vault_restore_failed_title">Restore হয়নি</string>
     <string name="menu_copy">কপি</string>
     <string name="menu_cut_file">কাট</string>
+    <string name="menu_clip_cut">ক্লিপ কাটো</string>
+    <string name="menu_split_two">দুই ভিডিও একসাথে</string>
+    <string name="menu_voice">ভয়েস দিয়ে চালাও</string>
+    <string name="menu_gif">GIF বানাও</string>
+    <string name="tool_voice">ভয়েস</string>
     <string name="menu_paste">পেস্ট</string>
     <string name="select_all">সব সিলেক্ট</string>
 </resources>

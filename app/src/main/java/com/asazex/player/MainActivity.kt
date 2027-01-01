@@ -36,6 +36,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.data.AdminSyncManager
 import com.asazex.player.data.AppSettings
+import com.asazex.player.data.PersonalizeStore
 import com.asazex.player.data.PhotoRepository
 import com.asazex.player.data.PlaybackStore
 import com.asazex.player.data.PlaylistStore
@@ -57,6 +58,9 @@ import com.asazex.player.ui.PhotoAdapter
 import com.asazex.player.ui.PhotoFolderAdapter
 import com.asazex.player.ui.MiniAudioBar
 import com.asazex.player.ui.TransferController
+import com.asazex.player.ui.VoiceControl
+import com.asazex.player.util.VoiceCommandLogic
+import com.asazex.player.ui.PersonalizeUi
 import com.asazex.player.ui.VideoAdapter
 import com.asazex.player.ui.ViewSortDialog
 import com.asazex.player.util.FileTransferLogic
@@ -65,6 +69,7 @@ import com.asazex.player.util.FormatUtils
 import com.asazex.player.util.PerfLog
 import com.asazex.player.util.ThumbnailLoader
 import com.asazex.player.util.MediaFileOps
+import com.asazex.player.util.PersonalizeLogic
 import com.asazex.player.util.PhotoLogic
 import com.asazex.player.data.WatchedStore
 import com.asazex.player.util.SettingsLogic
@@ -92,6 +97,12 @@ class MainActivity : AppCompatActivity() {
     private var photosLoaded: Boolean = false
     private var photoPermissionGranted: Boolean = false
     private var screen = Screen.FOLDERS
+    // v4.1: folder asked for by the storage view, opened once the
+    // matching list has loaded.
+    private var pendingOpenKind: String? = null
+    private var pendingOpenBucketId: Long = 0L
+    private var pendingOpenPath: String = ""
+    private var pendingOpenName: String = ""
     private var selectedFolder: VideoFolder? = null
     private var selectedPhotoFolder: PhotoFolder? = null
     private var cachedPhotoFolders: List<PhotoFolder> = emptyList()
@@ -130,6 +141,24 @@ class MainActivity : AppCompatActivity() {
     private var visibleTransferItems: Map<String, TransferItem> = emptyMap()
     private lateinit var miniAudioBar: MiniAudioBar
 
+    // v4.4 ভয়েস দিয়ে চালাও (home): microphone permission is
+    // asked only when the menu entry is tapped.
+    private var voiceControl: VoiceControl? = null
+    private val voicePermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                startVoiceControl()
+            } else {
+                Toast.makeText(
+                    this,
+                    "মাইক্রোফোনের অনুমতি না দিলে ভয়েস দিয়ে চালানো যাবে না",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
     private val videoAdapter = VideoAdapter(
         onClick = { videos, index -> openPlayer(videos, index) },
         onMenu = { video, anchor -> showVideoMenu(video, anchor) },
@@ -157,17 +186,54 @@ class MainActivity : AppCompatActivity() {
         onLongClick = { item -> enterSelection("a${item.id}") },
         onToggleSelect = { item -> toggleSelection("a${item.id}") }
     )
-    private val photoFolderAdapter = PhotoFolderAdapter { folder ->
-        selectedPhotoFolder = folder
-        screen = if (folder.isAllPhotos) Screen.ALL_PHOTOS else Screen.PHOTO_FOLDER
-        render()
-    }
+    private val photoFolderAdapter = PhotoFolderAdapter(
+        onClick = { folder ->
+            selectedPhotoFolder = folder
+            screen = if (folder.isAllPhotos) {
+                Screen.ALL_PHOTOS
+            } else {
+                Screen.PHOTO_FOLDER
+            }
+            render()
+        },
+        onLongClick = { folder -> showPhotoFolderCoverMenu(folder) }
+    )
     private val photoAdapter = PhotoAdapter(
         onClick = { photos, index -> openPhotoViewer(photos, index) },
         onLongClick = { photo -> enterSelection("p${photo.id}") },
         onMenu = { photo, _ -> showPhotoMenu(photo) },
         onToggleSelect = { photo -> toggleSelection("p${photo.id}") }
     )
+
+    // v4.7 ফোল্ডারের ছবি: pending folder key awaiting the picker.
+    private var lastCoverSignature: String? = null
+    private var pendingCoverKey: String? = null
+    private var pendingCoverName: String = ""
+    private val coverLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri ->
+            val key = pendingCoverKey
+            pendingCoverKey = null
+            if (uri == null || key == null) return@registerForActivityResult
+            val name = pendingCoverName
+            executor.execute {
+                val ok = PersonalizeStore(this).saveFolderCover(key, uri)
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    Toast.makeText(
+                        this,
+                        if (ok) {
+                            "$name ফোল্ডারের ছবি বসানো হয়েছে"
+                        } else {
+                            "ছবিটা বসানো যায়নি, অন্য ছবি দিয়ে চেষ্টা করো"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (ok) applyPersonalize()
+                }
+            }
+        }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -199,13 +265,17 @@ class MainActivity : AppCompatActivity() {
         }
 
     // Pending rename awaiting the system write-permission grant (API 30+).
-    private var pendingRename: Pair<VideoItem, String>? = null
+    // v4.7: one path for video/photo/audio.
+    private data class PendingRename(
+        val uri: Uri, val currentName: String, val newName: String
+    )
+    private var pendingRename: PendingRename? = null
     private val writeRequestLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             val pending = pendingRename
             pendingRename = null
             if (result.resultCode == Activity.RESULT_OK && pending != null) {
-                applyRename(pending.first, pending.second)
+                applyRename(pending)
             } else if (pending != null) {
                 Toast.makeText(this, R.string.rename_failed, Toast.LENGTH_LONG).show()
             }
@@ -363,6 +433,81 @@ class MainActivity : AppCompatActivity() {
         permissionGranted = hasVideoPermission()
         if (permissionGranted) loadVideos() else requestVideoPermission()
         render()
+        // v4.1 storage view may have asked for a folder.
+        handleOpenFolderIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenFolderIntent(intent)
+    }
+
+    /** v4.1: remember the storage-view folder, open it when loaded. */
+    private fun handleOpenFolderIntent(intent: Intent?) {
+        val kind = intent?.getStringExtra(EXTRA_OPEN_KIND) ?: return
+        pendingOpenKind = kind
+        pendingOpenBucketId =
+            intent.getLongExtra(EXTRA_OPEN_BUCKET_ID, 0L)
+        pendingOpenPath = intent.getStringExtra(EXTRA_OPEN_PATH) ?: ""
+        pendingOpenName = intent.getStringExtra(EXTRA_OPEN_NAME) ?: ""
+        tryOpenPendingFolder()
+    }
+
+    private fun tryOpenPendingFolder() {
+        val kind = pendingOpenKind ?: return
+        when (kind) {
+            "video" -> {
+                if (allVideos.isEmpty()) return
+                val folder = folders().firstOrNull {
+                    it.bucketId == pendingOpenBucketId
+                } ?: folders().firstOrNull { folder ->
+                    folder.videos.any {
+                        it.relativePath.trim('/') ==
+                            pendingOpenPath.trim('/')
+                    }
+                } ?: folders().firstOrNull { it.name == pendingOpenName }
+                pendingOpenKind = null
+                if (folder != null) {
+                    if (selectionMode) exitSelection()
+                    selectedFolder = folder
+                    screen = Screen.FOLDER_VIDEOS
+                    render()
+                }
+            }
+            "photo" -> {
+                if (!photosLoaded) {
+                    openPhotos()
+                    return
+                }
+                val folder = photoFolders().firstOrNull {
+                    it.bucketId == pendingOpenBucketId
+                } ?: photoFolders().firstOrNull { folder ->
+                    folder.photos.any {
+                        it.relativePath.trim('/') ==
+                            pendingOpenPath.trim('/')
+                    }
+                } ?: photoFolders().firstOrNull {
+                    it.name == pendingOpenName
+                }
+                pendingOpenKind = null
+                if (folder != null) {
+                    if (selectionMode) exitSelection()
+                    selectedPhotoFolder = folder
+                    screen = if (folder.isAllPhotos) {
+                        Screen.ALL_PHOTOS
+                    } else {
+                        Screen.PHOTO_FOLDER
+                    }
+                    render()
+                }
+            }
+            "audio" -> {
+                pendingOpenKind = null
+                openMusic()
+            }
+            else -> pendingOpenKind = null
+        }
     }
 
     override fun onResume() {
@@ -424,6 +569,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        voiceControl?.destroy()
+        voiceControl = null
         executor.shutdown()
         super.onDestroy()
     }
@@ -597,6 +744,7 @@ class MainActivity : AppCompatActivity() {
         }
         gridMode = settings.gridMode
         videoAdapter.gridMode = gridMode
+        applyPersonalize()
         // Pick up View/Sort changes (incl. Settings reset) on resume.
         if (sortField != settings.sortField ||
             sortAscending != settings.sortAscending ||
@@ -607,6 +755,76 @@ class MainActivity : AppCompatActivity() {
             viewMode = settings.viewMode
             foldersDirty = true
             sortedAllCache = null
+        }
+    }
+
+    /**
+     * v4.7 নিজের মতো সাজানো on home: background photo, accent
+     * colour and folder covers. All opt-in; with defaults this
+     * leaves the v4.6 screen pixel-identical (FAB tint is set to
+     * the same #2F9BFF, chips keep their drawable, no photo).
+     */
+    private fun applyPersonalize() {
+        if (!::binding.isInitialized) return
+        val accent = appSettings.accent
+        folderAdapter.accent = accent
+        photoFolderAdapter.accent = accent
+        videoAdapter.accent = accent
+        val covers = PersonalizeStore(this).allCoverFiles()
+        val signature = covers.entries
+            .joinToString("|") { it.key + "@" + it.value.lastModified() }
+        if (signature != lastCoverSignature) {
+            lastCoverSignature = signature
+            folderAdapter.coverFiles = covers
+            photoFolderAdapter.coverFiles = covers
+        }
+        binding.resumeFab.backgroundTintList =
+            android.content.res.ColorStateList.valueOf(
+                Color.parseColor(accent.fabHex)
+            )
+        if (!accent.isDefault) {
+            binding.grantButton.backgroundTintList =
+                android.content.res.ColorStateList.valueOf(
+                    Color.parseColor(accent.accentHex)
+                )
+        }
+        PersonalizeUi.applyHomeBackground(binding.root)
+        updateChipAccents()
+    }
+
+    /**
+     * v4.7: with a non-default accent the chip of the open section
+     * takes the accent colour; default blue keeps every chip's
+     * original drawable exactly as v4.6.
+     */
+    private fun updateChipAccents() {
+        if (!::binding.isInitialized) return
+        val chips = listOf(
+            binding.chipMusic, binding.chipPrivacy, binding.chipShare,
+            binding.chipVideos, binding.chipPhotos
+        )
+        val accent = appSettings.accent
+        if (accent.isDefault) {
+            chips.forEach {
+                it.setBackgroundResource(R.drawable.bg_home_chip)
+            }
+            return
+        }
+        val active = when (screen) {
+            Screen.MUSIC -> binding.chipMusic
+            Screen.PHOTOS, Screen.PHOTO_FOLDER, Screen.ALL_PHOTOS ->
+                binding.chipPhotos
+            Screen.ALL_VIDEOS, Screen.FOLDER_VIDEOS, Screen.RECENT ->
+                binding.chipVideos
+            Screen.FOLDERS -> null
+        }
+        val density = resources.displayMetrics.density
+        chips.forEach { chip ->
+            if (chip === active) {
+                chip.background = PersonalizeUi.chipBackground(this, density)
+            } else {
+                chip.setBackgroundResource(R.drawable.bg_home_chip)
+            }
         }
     }
 
@@ -623,17 +841,67 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showFolderLongPressMenu(folder: VideoFolder) {
         val unseen = folder.newCount
+        val key = PersonalizeLogic.folderKey(
+            folder.videos.firstOrNull()?.relativePath, folder.name
+        )
+        val hasCover = PersonalizeStore(this).hasCover(key)
+        val items = mutableListOf(
+            "সব ভিডিও দেখা হয়েছে ধরো" +
+                if (unseen > 0) " (লাল সংখ্যা $unseen মুছবে)" else "",
+            "ফোল্ডারের ছবি বসাও"
+        )
+        if (hasCover) items.add("ফোল্ডারের ছবি মুছো")
+        items.add("ফোল্ডার লুকাও")
         AlertDialog.Builder(this)
             .setTitle(folder.name)
-            .setItems(
-                arrayOf(
-                    "সব ভিডিও দেখা হয়েছে ধরো" +
-                        if (unseen > 0) " (লাল সংখ্যা $unseen মুছবে)" else "",
-                    "ফোল্ডার লুকাও"
-                )
-            ) { _, which ->
-                if (which == 0) markFolderWatched(folder)
-                else confirmHideFolder(folder)
+            .setItems(items.toTypedArray()) { _, which ->
+                when (items[which]) {
+                    "ফোল্ডারের ছবি বসাও" -> {
+                        pendingCoverKey = key
+                        pendingCoverName = folder.name
+                        coverLauncher.launch("image/*")
+                    }
+                    "ফোল্ডারের ছবি মুছো" -> {
+                        PersonalizeStore(this).removeFolderCover(key)
+                        applyPersonalize()
+                        Toast.makeText(
+                            this,
+                            "${folder.name} ফোল্ডারের ছবি মোছা হয়েছে",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    "ফোল্ডার লুকাও" -> confirmHideFolder(folder)
+                    else -> markFolderWatched(folder)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** v4.7: long-press a photo folder to set/remove its cover. */
+    private fun showPhotoFolderCoverMenu(folder: PhotoFolder) {
+        val key = PersonalizeLogic.folderKey(
+            folder.photos.firstOrNull()?.relativePath, folder.name
+        )
+        val hasCover = PersonalizeStore(this).hasCover(key)
+        val items = mutableListOf("ফোল্ডারের ছবি বসাও")
+        if (hasCover) items.add("ফোল্ডারের ছবি মুছো")
+        AlertDialog.Builder(this)
+            .setTitle(folder.name)
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    pendingCoverKey = key
+                    pendingCoverName = folder.name
+                    coverLauncher.launch("image/*")
+                } else {
+                    PersonalizeStore(this).removeFolderCover(key)
+                    applyPersonalize()
+                    Toast.makeText(
+                        this,
+                        "${folder.name} ফোল্ডারের ছবি মোছা হয়েছে",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -740,6 +1008,34 @@ class MainActivity : AppCompatActivity() {
                     showPlaylists()
                     true
                 }
+                R.id.menu_duplicates -> {
+                    startActivity(
+                        Intent(this, ToolsActivity::class.java).putExtra(
+                            ToolsActivity.EXTRA_MODE,
+                            ToolsActivity.MODE_DUPLICATES
+                        )
+                    )
+                    true
+                }
+                R.id.menu_storage -> {
+                    startActivity(
+                        Intent(this, ToolsActivity::class.java).putExtra(
+                            ToolsActivity.EXTRA_MODE,
+                            ToolsActivity.MODE_STORAGE
+                        )
+                    )
+                    true
+                }
+                R.id.menu_voice -> {
+                    openVoiceControl()
+                    true
+                }
+                R.id.menu_dialogue -> {
+                    startActivity(
+                        Intent(this, DialogueSearchActivity::class.java)
+                    )
+                    true
+                }
                 R.id.menu_about -> {
                     val versionName = try {
                         packageManager.getPackageInfo(packageName, 0).versionName
@@ -760,6 +1056,79 @@ class MainActivity : AppCompatActivity() {
             }
         }
         popup.show()
+    }
+
+    // ----- v4.4 ভয়েস দিয়ে চালাও (home voice search / folder) -----
+
+    private fun openVoiceControl() {
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startVoiceControl()
+        } else {
+            voicePermissionLauncher.launch(
+                Manifest.permission.RECORD_AUDIO
+            )
+        }
+    }
+
+    private fun startVoiceControl() {
+        if (voiceControl == null) {
+            voiceControl = VoiceControl(
+                activity = this,
+                hintText = "ভিডিওর নাম বলো, খুঁজে দেব। " +
+                    "বা ফোল্ডারের নাম বলো, যেমন: Camera ফোল্ডার খোলো",
+                onHeard = { heard -> executeHomeVoice(heard) }
+            )
+        }
+        voiceControl?.start()
+    }
+
+    private fun executeHomeVoice(heard: String) {
+        val parsed = VoiceCommandLogic.parse(heard)
+        // A player command said on the home screen: say what to
+        // say here instead of searching for the command word.
+        if (parsed.command != VoiceCommandLogic.Command.UNKNOWN &&
+            parsed.command != VoiceCommandLogic.Command.SEARCH
+        ) {
+            Toast.makeText(
+                this,
+                "শুনেছি: $heard\nহোমে ভিডিওর নাম বা ফোল্ডারের নাম বলো",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val queryText = parsed.query.ifBlank { heard.trim() }
+        // Folder named? Open it.
+        val folderList = folders()
+        val folderIndex = VoiceCommandLogic.matchFolderIndex(
+            queryText, folderList.map { it.name }
+        )
+        if (folderIndex >= 0) {
+            val folder = folderList[folderIndex]
+            closeSearch()
+            selectedFolder = folder
+            screen = Screen.FOLDER_VIDEOS
+            render()
+            Toast.makeText(
+                this, "${folder.name} ফোল্ডার খোলা হলো",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        // Otherwise search video titles with the heard words, using
+        // the existing search bar so the query stays visible.
+        selectedFolder = null
+        screen = Screen.ALL_VIDEOS
+        binding.searchBar.visibility = View.VISIBLE
+        binding.searchInput.setText(queryText)
+        binding.searchInput.setSelection(queryText.length)
+        query = queryText
+        render()
+        Toast.makeText(
+            this, "খোঁজা হচ্ছে: $queryText", Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun shareApp() {
@@ -936,6 +1305,13 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add(0, 2, 1, "Invert selection")
         popup.menu.add(0, 3, 2, getString(R.string.menu_share))
         popup.menu.add(0, 4, 3, getString(R.string.properties_title))
+        // v4.3: exactly two videos selected opens split directly.
+        if (com.asazex.player.util.SplitLogic.canOpenFromSelection(
+                selectedVideos().size, selectedKeys.size
+            )
+        ) {
+            popup.menu.add(0, 5, 4, getString(R.string.menu_split_two))
+        }
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> {
@@ -955,6 +1331,22 @@ class MainActivity : AppCompatActivity() {
                 }
                 3 -> { shareSelected(); true }
                 4 -> { infoSelected(); true }
+                5 -> {
+                    val videos = selectedVideos()
+                    if (videos.size == 2) {
+                        exitSelection()
+                        startActivity(
+                            SplitActivity.intent(
+                                this,
+                                videos[0].uri, videos[0].title,
+                                videos[0].durationMs,
+                                videos[1].uri, videos[1].title,
+                                videos[1].durationMs
+                            )
+                        )
+                    }
+                    true
+                }
                 else -> false
             }
         }
@@ -1050,54 +1442,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun renameSelected() {
         if (!MovePickerLogic.renameEnabled(selectedKeys.size)) return
-        val videos = selectedVideos()
-        if (videos.isNotEmpty()) {
-            exitSelection()
-            showRenameDialog(videos.first())
-            return
-        }
         val item = selectedKeys.mapNotNull { visibleTransferItems[it] }
             .firstOrNull() ?: return
-        val input = EditText(this).apply {
-            setText(item.displayName)
-            setSelection(item.displayName.substringBeforeLast('.', item.displayName).length)
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.rename_title)
-            .setView(input)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val newName = input.text.toString().trim()
-                val uri = item.galleryUri
-                if (newName.isNotEmpty() && newName != item.displayName && uri != null) {
-                    exitSelection()
-                    executor.execute {
-                        val ok = try {
-                            val values = ContentValues().apply {
-                                put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
-                            }
-                            contentResolver.update(uri, values, null, null) > 0
-                        } catch (e: Exception) {
-                            false
-                        }
-                        runOnUiThread {
-                            if (isDestroyed) return@runOnUiThread
-                            Toast.makeText(
-                                this,
-                                if (ok) R.string.renamed else R.string.rename_failed,
-                                Toast.LENGTH_LONG
-                            ).show()
-                            if (ok) {
-                                if (permissionGranted) loadVideos()
-                                if (photosLoaded && photoPermissionGranted) loadPhotos()
-                                if (audioLoaded) loadAudio()
-                            }
-                        }
-                    }
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        val uri = item.galleryUri ?: return
+        exitSelection()
+        showRenameDialog(uri, item.displayName)
     }
 
     private fun deleteSelected() {
@@ -1139,7 +1488,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun showAudioMenu(item: AudioItem) {
-        val labels = arrayOf("চালাও", "কপি", "কাট", "Properties")
+        val labels = arrayOf("চালাও", "কপি", "কাট", "নাম বদলাও", "Properties")
         AlertDialog.Builder(this)
             .setTitle(item.title)
             .setItems(labels) { _, which ->
@@ -1153,7 +1502,11 @@ class MainActivity : AppCompatActivity() {
                         FileTransferLogic.Mode.CUT,
                         listOf(audioTransferItem(item))
                     )
-                    3 -> AlertDialog.Builder(this)
+                    3 -> showRenameDialog(
+                        item.uri,
+                        item.displayName.ifBlank { item.title }
+                    )
+                    4 -> AlertDialog.Builder(this)
                         .setTitle(R.string.properties_title)
                         .setMessage(
                             "${item.title}\n${item.artist}\n" +
@@ -1224,7 +1577,9 @@ class MainActivity : AppCompatActivity() {
                 lockInPrivateFolder(video)
             },
             Triple(R.drawable.ic_headphones, R.string.menu_convert_mp3) {
-                convertToMp3(video)
+                // v4.5: honest name + explanation before running;
+                // never fake MP3 (see VideoFileTools.extractAudio).
+                showExtractAudioDialog(video)
             },
             Triple(R.drawable.ic_share, R.string.menu_share) {
                 shareVideoFile(video)
@@ -1232,8 +1587,27 @@ class MainActivity : AppCompatActivity() {
             Triple(R.drawable.ic_rename, R.string.menu_rename) {
                 showRenameDialog(video)
             },
-            Triple(R.drawable.ic_cut, R.string.menu_cut) {
-                showCutDialog(video)
+            Triple(R.drawable.ic_cut, R.string.menu_clip_cut) {
+                // v4.2: clip screen with preview + sliders, same
+                // menu row/icon as the old typed-time Cut.
+                startActivity(
+                    ClipActivity.intent(this, video.uri, video.title, video.durationMs)
+                )
+            },
+            Triple(R.drawable.ic_split, R.string.menu_split_two) {
+                // v4.3: two videos at once. This video is the
+                // first; the picker chooses the second.
+                startActivity(
+                    SplitPickActivity.intent(
+                        this, video.uri, video.title, video.durationMs
+                    )
+                )
+            },
+            Triple(R.drawable.ic_gif, R.string.menu_gif) {
+                // v4.5: GIF maker in the existing menu style.
+                startActivity(
+                    GifActivity.intent(this, video.uri, video.title, video.durationMs)
+                )
             },
             Triple(R.drawable.ic_subtitle, R.string.menu_search_subtitle) {
                 searchSubtitle(video)
@@ -1308,7 +1682,28 @@ class MainActivity : AppCompatActivity() {
         vaultMover.start(listOf(video.uri), vaultDir)
     }
 
-    private fun convertToMp3(video: VideoItem) {
+    /**
+     * v4.5 "MP3 / শব্দ বের করো": explains honestly first. The phone
+     * has no MP3 maker, so the sound is taken out at original
+     * quality — a real .mp3 only when the video's own sound already
+     * is MP3, otherwise .m4a, which plays everywhere. No fake MP3.
+     */
+    private fun showExtractAudioDialog(video: VideoItem) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.menu_convert_mp3)
+            .setMessage(
+                "ভিডিওর শব্দটা আলাদা করে Music/NSPlayer ফোল্ডারে সেভ হবে, " +
+                    "আসল মানেই থাকবে।\n\n" +
+                    "একটা কথা: ফোনে MP3 বানানোর ব্যবস্থা নেই, তাই মিথ্যা MP3 " +
+                    "বানাব না। ভিডিওর শব্দ নিজেই MP3 হলে .mp3 ফাইল পাবে, " +
+                    "না হলে .m4a ফাইল পাবে — .m4a সব প্লেয়ারেই চলে, মান একই।"
+            )
+            .setPositiveButton("শব্দ বের করো") { _, _ -> extractAudio(video) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun extractAudio(video: VideoItem) {
         val progress = showProgressDialog(getString(R.string.converting_audio))
         executor.execute {
             try {
@@ -1320,7 +1715,11 @@ class MainActivity : AppCompatActivity() {
                     progress.dismiss()
                     Toast.makeText(
                         this,
-                        getString(R.string.convert_done_m4a, result.displayName),
+                        getString(
+                            if (result.isMp3) R.string.convert_done_mp3
+                            else R.string.convert_done_m4a,
+                            result.displayName
+                        ),
                         Toast.LENGTH_LONG
                     ).show()
                     audioLoaded = false
@@ -1340,132 +1739,186 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRenameDialog(video: VideoItem) {
-        val input = EditText(this).apply {
-            setText(video.title)
-            setSelection(video.title.substringBeforeLast('.', video.title).length)
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.rename_title)
-            .setView(input)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val newName = input.text.toString().trim()
-                if (newName.isNotEmpty() && newName != video.title) {
-                    renameVideo(video, newName)
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        showRenameDialog(video.uri, video.title)
     }
 
-    private fun renameVideo(video: VideoItem, newName: String) {
+    /**
+     * v4.7 rename fix, one path for video/photo/audio: the typed
+     * name is validated in Bengali before anything is touched,
+     * the original extension is always kept, Android 11+ write
+     * consent is asked first, MediaStore update is verified by
+     * reading the name back, and a direct file rename is the
+     * fallback when MediaStore refuses.
+     */
+    private fun showRenameDialog(uri: Uri, currentName: String) {
+        val input = EditText(this).apply {
+            setText(currentName)
+            setSelection(
+                PersonalizeLogic.baseNameOf(currentName).length
+            )
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine()
+        }
+        val ext = PersonalizeLogic.extensionOf(currentName)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("নাম বদলাও")
+            .setMessage(
+                if (ext.isNotEmpty()) {
+                    "শেষে .$ext থাকবে, শুধু নামটা বদলাবে।"
+                } else {
+                    null
+                }
+            )
+            .setView(input)
+            .setPositiveButton(R.string.ok, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener {
+                    val plan = PersonalizeLogic.planRename(
+                        currentName, input.text?.toString()
+                    )
+                    when {
+                        !plan.ok -> Toast.makeText(
+                            this, plan.errorBengali, Toast.LENGTH_LONG
+                        ).show()
+                        plan.unchanged -> dialog.dismiss()
+                        else -> {
+                            dialog.dismiss()
+                            renameMedia(
+                                PendingRename(
+                                    uri, currentName, plan.displayName
+                                )
+                            )
+                        }
+                    }
+                }
+        }
+        dialog.show()
+    }
+
+    private fun renameMedia(pending: PendingRename) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Scoped storage: ask the system for write access to this file.
-            pendingRename = video to newName
+            // Scoped storage: ask the system for write access first.
+            pendingRename = pending
             try {
-                val pendingIntent =
-                    MediaStore.createWriteRequest(contentResolver, listOf(video.uri))
+                val pendingIntent = MediaStore.createWriteRequest(
+                    contentResolver, listOf(pending.uri)
+                )
                 writeRequestLauncher.launch(
-                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                    IntentSenderRequest.Builder(
+                        pendingIntent.intentSender
+                    ).build()
                 )
             } catch (e: Exception) {
                 pendingRename = null
-                applyRename(video, newName)
+                applyRename(pending)
             }
         } else {
-            applyRename(video, newName)
+            applyRename(pending)
         }
     }
 
-    private fun applyRename(video: VideoItem, newName: String) {
+    private fun applyRename(pending: PendingRename) {
         executor.execute {
-            val ok = try {
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
-                }
-                contentResolver.update(video.uri, values, null, null) > 0
-            } catch (e: Exception) {
-                false
-            }
+            val actualName = renameOnDisk(pending)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                Toast.makeText(
-                    this,
-                    if (ok) R.string.renamed else R.string.rename_failed,
-                    Toast.LENGTH_LONG
-                ).show()
-                if (ok && permissionGranted) loadVideos()
-            }
-        }
-    }
-
-    private fun showCutDialog(video: VideoItem) {
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        container.addView(TextView(this).apply {
-            text = getString(R.string.cut_hint) +
-                "\n${getString(R.string.menu_details)}: ${FormatUtils.duration(video.durationMs)}"
-            textSize = 13f
-        })
-        val startInput = EditText(this).apply {
-            hint = getString(R.string.cut_start)
-            setText("0:00")
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        val endInput = EditText(this).apply {
-            hint = getString(R.string.cut_end)
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        container.addView(startInput)
-        container.addView(endInput)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_cut)
-            .setView(container)
-            .setPositiveButton(R.string.menu_cut) { _, _ ->
-                when (val result = MediaFileOps.validateCutRange(
-                    startInput.text.toString(), endInput.text.toString(), video.durationMs
-                )) {
-                    is MediaFileOps.CutValidation.Error ->
-                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
-                    is MediaFileOps.CutValidation.Ok ->
-                        cutVideo(video, result.startMs, result.endMs)
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun cutVideo(video: VideoItem, startMs: Long, endMs: Long) {
-        val progress = showProgressDialog(getString(R.string.cutting_video))
-        executor.execute {
-            try {
-                val name = VideoFileTools.trimVideo(this, video, startMs, endMs) { percent ->
-                    runOnUiThread { progress.updateProgress("${getString(R.string.cutting_video)} $percent%") }
-                }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    progress.dismiss()
-                    Toast.makeText(
-                        this, getString(R.string.cut_done, name), Toast.LENGTH_LONG
-                    ).show()
-                    if (permissionGranted) loadVideos()
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    progress.dismiss()
+                if (actualName != null) {
                     Toast.makeText(
                         this,
-                        getString(R.string.cut_failed, e.message ?: "error"),
+                        if (actualName == pending.newName) {
+                            "নাম বদলে $actualName হয়েছে"
+                        } else {
+                            // Same name already existed; Android kept
+                            // both by numbering the new one.
+                            "ওই নামে আরেকটা ফাইল আছে, তাই নাম হলো $actualName"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    VideoRepository.invalidateCache()
+                    if (permissionGranted) loadVideos()
+                    if (photosLoaded && photoPermissionGranted) loadPhotos()
+                    if (audioLoaded) loadAudio()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "নাম বদলানো যায়নি। ফোন এই ফাইলের নাম বদলাতে " +
+                            "দিচ্ছে না, অন্য নাম দিয়ে চেষ্টা করো।",
                         Toast.LENGTH_LONG
                     ).show()
                 }
             }
         }
+    }
+
+    /**
+     * MediaStore rename verified by read-back; direct file rename
+     * + rescan as fallback. Returns the name the file really has
+     * afterwards, or null when neither path worked. Background.
+     */
+    private fun renameOnDisk(pending: PendingRename): String? {
+        try {
+            val values = ContentValues().apply {
+                put(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    pending.newName
+                )
+            }
+            if (contentResolver.update(
+                    pending.uri, values, null, null
+                ) > 0
+            ) {
+                val readBack = queryDisplayName(pending.uri)
+                if (readBack != null &&
+                    readBack != pending.currentName
+                ) {
+                    return readBack
+                }
+            }
+        } catch (e: Exception) {
+            // Fall through to the file rename.
+        }
+        // Fallback: rename the real file, then let MediaStore rescan.
+        return try {
+            val path = queryDataPath(pending.uri) ?: return null
+            val source = File(path)
+            if (!source.isFile) return null
+            val dest = File(source.parentFile, pending.newName)
+            if (dest.exists() || !source.renameTo(dest)) return null
+            android.media.MediaScannerConnection.scanFile(
+                this, arrayOf(dest.absolutePath), null, null
+            )
+            dest.name
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryDataPath(uri: Uri): String? = try {
+        contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns.DATA),
+            null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (e: Exception) {
+        null
     }
 
     private fun searchSubtitle(video: VideoItem) {
@@ -1622,6 +2075,7 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.menu_cut_file),
             getString(R.string.menu_share),
             getString(R.string.menu_lock_private),
+            "নাম বদলাও",
             getString(R.string.menu_properties),
             getString(R.string.menu_delete)
         )
@@ -1639,8 +2093,9 @@ class MainActivity : AppCompatActivity() {
                     )
                     2 -> sharePhotoFile(photo)
                     3 -> lockPhotoInPrivateFolder(photo)
-                    4 -> showPhotoProperties(photo)
-                    5 -> confirmDeletePhoto(photo)
+                    4 -> showRenameDialog(photo.uri, photo.title)
+                    5 -> showPhotoProperties(photo)
+                    6 -> confirmDeletePhoto(photo)
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -1892,6 +2347,7 @@ class MainActivity : AppCompatActivity() {
                 loading = false
                 binding.progress.visibility = View.GONE
                 render()
+                tryOpenPendingFolder()
             }
         }
     }
@@ -1949,6 +2405,7 @@ class MainActivity : AppCompatActivity() {
                 loading = false
                 binding.progress.visibility = View.GONE
                 render()
+                tryOpenPendingFolder()
             }
         }
     }
@@ -2140,6 +2597,7 @@ class MainActivity : AppCompatActivity() {
             (screen == Screen.ALL_VIDEOS &&
                 viewMode == AppSettings.VIEW_FILES)
         binding.chipsScroll.visibility = if (isHome) View.VISIBLE else View.GONE
+        updateChipAccents()
         binding.backButton.visibility = if (isHome) View.GONE else View.VISIBLE
         binding.screenTitle.text = when (screen) {
             Screen.FOLDERS -> getString(R.string.tab_folders)
@@ -2381,5 +2839,11 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_UI = "ui"
         private const val KEY_GRID = "grid_mode"
         private const val KEY_SORT = "sort"
+
+        // v4.1 storage view: tap a folder there, open it here.
+        const val EXTRA_OPEN_KIND = "open_kind"
+        const val EXTRA_OPEN_BUCKET_ID = "open_bucket_id"
+        const val EXTRA_OPEN_PATH = "open_path"
+        const val EXTRA_OPEN_NAME = "open_name"
     }
 }

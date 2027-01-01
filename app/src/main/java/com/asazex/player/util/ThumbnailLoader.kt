@@ -64,6 +64,60 @@ object ThumbnailLoader {
         load(resolver, photo.uri, "p${photo.id}", photo.id, imageView, isImage = true)
     }
 
+    /** v4.1 duplicate finder rows: any media kind by uri + key. */
+    fun loadAny(
+        resolver: ContentResolver,
+        uri: Uri,
+        cacheKey: String,
+        mediaId: Long,
+        imageView: ImageView,
+        isImage: Boolean = false
+    ) {
+        load(resolver, uri, cacheKey, mediaId, imageView, isImage)
+    }
+
+    /**
+     * v4.7 folder cover: a picture copied into app-private storage.
+     * Same memory cache and tag guard as media thumbnails; the key
+     * carries the file's modified time so a replaced cover reloads.
+     */
+    fun loadLocalFile(file: File, imageView: ImageView) {
+        val cacheKey = "cover|" + file.absolutePath + "|" +
+            file.lastModified()
+        imageView.tag = cacheKey
+        cache.get(cacheKey)?.let {
+            imageView.setImageBitmap(it)
+            return
+        }
+        imageView.setImageDrawable(null)
+        executor.execute {
+            val bitmap = try {
+                val bounds = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 192 &&
+                    bounds.outHeight / (sample * 2) >= 192
+                ) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(
+                    file.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            } catch (e: Exception) {
+                null
+            }
+            if (bitmap != null) cache.put(cacheKey, bitmap)
+            mainHandler.post {
+                if (imageView.tag == cacheKey && bitmap != null) {
+                    imageView.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
     /**
      * Forget a view that is being recycled: stale results are dropped
      * and the view leaves the waiter list, so off-screen loads do not

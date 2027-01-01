@@ -26,6 +26,128 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v4.8** — ভিডিওর ভেতরে কথা খোঁজা (search dialogue inside
+  videos), design unchanged. Home menu and player More gain
+  "কথা খোঁজো": type a Bengali or English line and every match
+  is listed with thumbnail, timestamp and the matched words
+  highlighted; tapping opens the player at that exact time.
+  Dialogue comes from sidecar .srt/.vtt files next to the video
+  and embedded text subtitle tracks, indexed in the background
+  with progress and cached in app storage ("আবার সূচি বানাও"
+  rescans). Honest scope, stated on screen: no AI
+  transcription — a video without subtitle text is found by
+  title only, and Privacy videos are never indexed.
+- **v4.7** — নিজের মতো সাজানো (personalization), opt-in only:
+  the default look is identical to v4.6. Settings gains
+  "পিছনের ছবি" (pick a gallery photo shown behind the home
+  lists under a dark readability overlay, copied into app-private
+  storage, removable) and "রঙ বদলাও" (accent colour নীল default /
+  সবুজ / লাল / বেগুনি / কমলা for chips, buttons, badges, NEW
+  labels, switches and highlights; layout unchanged). Long-press
+  a video or photo folder for "ফোল্ডারের ছবি বসাও" (own cover
+  picture per folder path, removable). Rename is fixed for
+  video/photo/audio (and Privacy): Bengali validation, the
+  original extension is always kept, Android 11+ write consent,
+  MediaStore update verified by read-back, direct file rename +
+  rescan as fallback, and the real final name is reported.
+- **v4.6** — Sleep guard + Kids Lock Plus, existing
+  design/interface unchanged. "ঘুম পাহারা" (player More list and
+  Settings > Player): no camera and no eye detection — the
+  proximity sensor (screen covered) and accelerometer (phone
+  face-down) pause + dim playback after 5 covered seconds, and
+  uncovering resumes automatically or asks first (setting). The
+  sleep timer is unchanged. "বাচ্চা লক প্লাস" (Settings, under
+  Kids Lock and as a top-level row): the parent sets a separate
+  4-digit PIN (salted hash, never exported/synced) and ticks the
+  allowed videos and/or whole folders; locked mode lists only
+  those, plays only within that list, blocks back and the player
+  More menu, hides system bars and requests Android screen
+  pinning where available. Exit is a long-press on the top-end
+  corner plus the parent PIN (5 wrong tries wait a minute).
+  Honest limit: without device-owner control the Home button
+  cannot be fully blocked.
+- **v4.5** — GIF maker + honest audio extraction, existing
+  design/interface unchanged. "GIF বানাও" in the video menu
+  (and Privacy item menu, with an outside-Privacy warning)
+  opens a Clip-style screen: start slider with frame preview,
+  length 2–10 seconds, width 320/480, save + share. The GIF is
+  encoded on the phone by a pure-Kotlin GIF89a encoder
+  (median-cut palette, LZW, looping, 8 fps, no new library)
+  into Pictures/NS Player GIFs. "Convert to MP3" is renamed
+  honestly to "MP3 / শব্দ বের করো" with an explanation dialog:
+  Android has no MP3 encoder and a reliable pure-Kotlin MP3
+  encoder is not feasible, so nothing is faked — a track that
+  already is MP3 is saved as a real .mp3, AAC is remuxed
+  losslessly as .m4a at original quality, other codecs are
+  refused with a plain message.
+
+- **v4.4** — Bengali voice control ("ভয়েস দিয়ে চালাও"),
+  existing design/interface unchanged. Entry points: a mic tool
+  in the player's existing tool row (also in the player More
+  list) and "ভয়েস দিয়ে চালাও" in the home long-press menu.
+  Microphone permission is asked only when tapped. Uses
+  Android's built-in SpeechRecognizer (free, no paid API),
+  asking for bn-BD, then bn, then the phone default, with
+  partial results shown in a listening dialog in the existing
+  dark style; the player pauses while listening and resumes
+  after unless the command says pause/close. Player commands in
+  Bengali or common English: চালাও/play, থামাও/pause,
+  পরের/next, আগের/previous, শব্দ বাড়াও/কমাও, চুপ/mute,
+  জোরে/আস্তে (speed), ১০ সেকেন্ড আগে/পিছে (seek, any number),
+  পুরো পর্দা (fullscreen), বন্ধ/close. On the home screen, saying
+  a video title searches by that title and saying a folder name
+  (e.g. "Camera ফোল্ডার খোলো") opens that folder. Honest
+  limits: recognition depends on the phone's speech service —
+  on many phones Bengali needs internet and Google's voice
+  service, and some phones have no Bengali voice at all; the
+  app then shows a plain Bengali message instead of crashing.
+  Commands are single spoken phrases, not a conversation.
+
+- **v4.3** — Two videos at once ("দুই ভিডিও একসাথে"), existing
+  design/interface unchanged. Entry points: the video menu row
+  after "ক্লিপ কাটো" (this video first, then a picker in the
+  existing video-row design chooses the second; the same video
+  may be picked again), the selection overflow menu when exactly
+  two videos are selected (opens split directly), and the player
+  More list. Split screen in the same dark shell: portrait
+  top/bottom, landscape left/right; each pane has its own
+  play/pause, seek bar with time, and speaker button; only one
+  soundtrack is audible at a time — tapping a pane brings the
+  sound to it and the other pane shows the mute icon; swap
+  button trades places keeping positions; close/back stops both.
+  Honest limits: two big videos (4K + 4K) can lag or one pane
+  can fail on a weak phone because both decode at once (a failed
+  pane shows a message, the other keeps playing); the second
+  video comes from the gallery list, so a Privacy video can be
+  first (from the player) but not picked as second.
+
+- **v4.2** — Video clip cutting ("ক্লিপ কাটো"), existing
+  design/interface unchanged. Entry points: the video menu row
+  that used to open the typed-time Cut dialog, the player grid
+  menu Cut cell (previously saved a frame), and the Privacy item
+  menu for videos. Clip screen in the same dark shell: preview
+  player, start/end sliders with times, play-the-selection,
+  clip duration, blue save button with progress, share after
+  save. Saving remuxes with MediaExtractor/MediaMuxer (no
+  re-encode, fast, free) into Movies/NS Player Clips as a new
+  MP4; the original is untouched. Honest limits: the real start
+  snaps to the keyframe at or before the chosen start, so a clip
+  can begin a little earlier; codecs the MP4 muxer cannot hold
+  (some MKV/AVI tracks) fail and save nothing; a clip cut from
+  Privacy is saved in the gallery, outside Privacy, and the
+  screen warns before saving.
+
+- **v4.1** — Two added tools, existing design/interface unchanged:
+  "একই ফাইল দুইবার" (duplicate finder: same-size MediaStore
+  candidates across videos/photos/audio are sample-hashed then
+  fully hashed, identical files listed in groups with thumbnails,
+  size, paths and total wasted space; nothing pre-checked, newest
+  copy suggested as keeper, a group can never be fully selected,
+  delete only after confirm + system delete consent) and
+  "জায়গা কত বাকি" (storage view: phone total/free/used bar and
+  per-folder media sizes biggest first, tap a folder to open it).
+  Entry points: home long-press menu and Settings rows.
+
 - **v4.0** — Camera glyph only on the real Camera folder (DCIM and
   others plain). Red folder badge is unseen-only: recent/resume
   history is merged into the watched set on every start (not just

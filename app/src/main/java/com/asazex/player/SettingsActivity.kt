@@ -17,6 +17,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.asazex.player.data.AppSettings
+import com.asazex.player.data.PersonalizeStore
+import com.asazex.player.ui.PersonalizeUi
+import com.asazex.player.util.PersonalizeLogic
 import com.asazex.player.data.VaultAccountStore
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.data.WatchedStore
@@ -78,6 +81,29 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
             }
+        }
+
+    // v4.7 পিছনের ছবি: pick from the gallery, copied into the app.
+    private val backgroundLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri ->
+            if (uri == null) return@registerForActivityResult
+            Thread {
+                val ok = PersonalizeStore(this).saveBackground(uri)
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (ok) {
+                            "পিছনের ছবি বসানো হয়েছে, হোমে গিয়ে দেখো"
+                        } else {
+                            "ছবিটা বসানো যায়নি, অন্য ছবি দিয়ে চেষ্টা করো"
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (ok) buildContent()
+                }
+            }.start()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,6 +194,118 @@ class SettingsActivity : AppCompatActivity() {
             "অ্যাপের ভাষা", "language",
             value = if (isBengali) "বাংলা" else "English"
         )
+        // v4.1 added tools; same row style, nothing rearranged.
+        topRowAction(
+            R.drawable.ic_outline_files, "Duplicate files",
+            "একই ফাইল দুইবার"
+        ) {
+            startActivity(
+                Intent(this, ToolsActivity::class.java).putExtra(
+                    ToolsActivity.EXTRA_MODE, ToolsActivity.MODE_DUPLICATES
+                )
+            )
+        }
+        topRowAction(
+            R.drawable.ic_outline_storage, "Storage",
+            "জায়গা কত বাকি"
+        ) {
+            startActivity(
+                Intent(this, ToolsActivity::class.java).putExtra(
+                    ToolsActivity.EXTRA_MODE, ToolsActivity.MODE_STORAGE
+                )
+            )
+        }
+        // v4.6 বাচ্চা লক প্লাস; same row style, nothing rearranged.
+        topRowAction(
+            R.drawable.ic_outline_kids, "Kids Lock Plus",
+            "বাচ্চা লক প্লাস"
+        ) {
+            startActivity(KidsActivity.setupIntent(this))
+        }
+        // v4.7 নিজের মতো সাজানো: opt-in only, default look unchanged.
+        topRowAction(
+            R.drawable.ic_outline_theme, "Background photo",
+            "পিছনের ছবি"
+        ) {
+            showBackgroundPhotoDialog()
+        }
+        topRowAction(
+            R.drawable.ic_outline_general, "Accent colour",
+            "রঙ বদলাও"
+        ) {
+            showAccentDialog()
+        }
+    }
+
+    /** v4.7: pick / remove the home background photo. */
+    private fun showBackgroundPhotoDialog() {
+        val store = PersonalizeStore(this)
+        val labels = if (store.hasBackground) {
+            arrayOf("অন্য ছবি বাছো", "ছবি মুছো (আগের মতো হবে)")
+        } else {
+            arrayOf("গ্যালারি থেকে ছবি বাছো")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("পিছনের ছবি")
+            .setMessage(
+                "হোম পর্দার পিছনে তোমার ছবি থাকবে, লেখা পড়া যায় " +
+                    "এমনভাবে ছবির উপর হালকা অন্ধকার থাকবে।"
+            )
+            .setItems(labels) { _, which ->
+                if (store.hasBackground && which == 1) {
+                    store.clearBackground()
+                    Toast.makeText(
+                        this, "পিছনের ছবি মোছা হয়েছে, আগের মতো হলো",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    buildContent()
+                } else {
+                    backgroundLauncher.launch("image/*")
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** v4.7: accent colour; নীল is the original look. */
+    private fun showAccentDialog() {
+        val labels = PersonalizeLogic.ACCENT_THEMES.map {
+            "${it.bengaliName} (${it.englishName})" +
+                if (it.isDefault) " — আগের রঙ" else ""
+        }
+        pickFrom(
+            "রঙ বদলাও", labels,
+            PersonalizeLogic.accentIndex(settings.accentKey)
+        ) { which ->
+            settings.accentKey =
+                PersonalizeLogic.ACCENT_THEMES[which].key
+            Toast.makeText(
+                this,
+                "রঙ বদলে ${PersonalizeLogic.ACCENT_THEMES[which].bengaliName} হলো",
+                Toast.LENGTH_SHORT
+            ).show()
+            buildContent()
+        }
+    }
+
+    /** v4.1: top-level row that opens another screen directly. */
+    private fun topRowAction(
+        iconRes: Int, title: String, subtitle: String,
+        onClick: () -> Unit
+    ) {
+        val row = rowShell()
+        row.addView(ImageView(this).apply {
+            setImageResource(iconRes)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                marginEnd = dp(18)
+            }
+        })
+        rowTexts(row, title, subtitle, null)
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        })
+        row.setOnClickListener { onClick() }
     }
 
     private fun topRow(
@@ -454,6 +592,24 @@ class SettingsActivity : AppCompatActivity() {
             "Kids Lock", "লক করলে খুলতে লম্বা চাপ লাগবে, ছুঁলে ঢেউ দেখাবে",
             settings.kidsLock
         ) { settings.kidsLock = it }
+        // v4.6: বাচ্চা লক প্লাস extends Kids Lock — parent picks the
+        // allowed videos/folder and a PIN; only those play.
+        actionRow(
+            "Kids Lock Plus",
+            "বাচ্চা লক প্লাস — বাছাই করা ভিডিওই চলবে, PIN দিয়ে বের হওয়া"
+        ) {
+            startActivity(KidsActivity.setupIntent(this))
+        }
+        switchRow(
+            "Sleep guard",
+            "ঘুম পাহারা — ফোন উল্টালে/ঢাকলে ৫ সেকেন্ডে ভিডিও থামবে",
+            settings.sleepGuard
+        ) { settings.sleepGuard = it }
+        switchRow(
+            "Sleep guard auto-resume",
+            "ঢাকা সরলে নিজে নিজে চলবে (বন্ধ থাকলে আগে জিজ্ঞেস করবে)",
+            settings.sleepGuardAutoResume
+        ) { settings.sleepGuardAutoResume = it }
     }
 
     private fun decoderSection() {
@@ -623,7 +779,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun sectionHeader(title: String, subtitle: String) {
         val header = TextView(this).apply {
             text = if (isBengali) subtitle else title
-            setTextColor(Color.parseColor("#55A7FF"))
+            setTextColor(PersonalizeUi.lightColor(this@SettingsActivity))
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(20), dp(26), dp(20), dp(6))
@@ -672,7 +828,7 @@ class SettingsActivity : AppCompatActivity() {
         if (value != null) {
             row.addView(TextView(this).apply {
                 text = value
-                setTextColor(Color.parseColor("#55A7FF"))
+                setTextColor(PersonalizeUi.lightColor(this@SettingsActivity))
                 textSize = 14f
                 gravity = Gravity.END
             })
@@ -686,6 +842,15 @@ class SettingsActivity : AppCompatActivity() {
         val row = rowShell()
         rowTexts(row, title, subtitle, null)
         val toggle = Switch(this).apply {
+            // v4.7: switch follows the accent (default blue as before).
+            val accent = settings.accent
+            if (!accent.isDefault) {
+                val tint = android.content.res.ColorStateList.valueOf(
+                    Color.parseColor(accent.accentHex)
+                )
+                thumbTintList = tint
+                trackTintList = tint
+            }
             isChecked = checked
             setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
         }
@@ -728,6 +893,14 @@ class SettingsActivity : AppCompatActivity() {
             textSize = 13f
         })
         val seek = SeekBar(this).apply {
+            val accent = settings.accent
+            if (!accent.isDefault) {
+                progressTintList =
+                    android.content.res.ColorStateList.valueOf(
+                        Color.parseColor(accent.accentHex)
+                    )
+                thumbTintList = progressTintList
+            }
             max = 100
             progress = settings.volumeBoostPercent - 100
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {

@@ -24,6 +24,18 @@
         android:id="@+id/menu_admin_panel"
         android:title="@string/admin_title" />
     <item
+        android:id="@+id/menu_duplicates"
+        android:title="একই ফাইল দুইবার" />
+    <item
+        android:id="@+id/menu_storage"
+        android:title="জায়গা কত বাকি" />
+    <item
+        android:id="@+id/menu_voice"
+        android:title="ভয়েস দিয়ে চালাও" />
+    <item
+        android:id="@+id/menu_dialogue"
+        android:title="কথা খোঁজো" />
+    <item
         android:id="@+id/menu_about"
         android:title="@string/about" />
     <item

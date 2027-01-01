@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NS. Player v4.3 দুই ভিডিও একসাথে icon, drawn for this app:
+     two stacked video frames with play marks. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7" android:strokeLineJoin="round"
+        android:pathData="M3,3h18v8H3z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M10.5,5.2 L14.5,7 L10.5,8.8z" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7" android:strokeLineJoin="round"
+        android:pathData="M3,13h18v8H3z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M10.5,15.2 L14.5,17 L10.5,18.8z" />
+</vector>

@@ -13,14 +13,35 @@ import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.PhotoFolder
 import com.asazex.player.model.PhotoItem
+import com.asazex.player.util.PersonalizeLogic
 import com.asazex.player.util.ThumbnailLoader
+import java.io.File
 
 /** Photo folders list (v2.6): cover thumbnail + name + photo count. */
 class PhotoFolderAdapter(
-    private val onClick: (folder: PhotoFolder) -> Unit
+    private val onClick: (folder: PhotoFolder) -> Unit,
+    private val onLongClick: (folder: PhotoFolder) -> Unit = {}
 ) : RecyclerView.Adapter<PhotoFolderAdapter.Holder>() {
 
     private var folders: List<PhotoFolder> = emptyList()
+
+    // v4.7 নিজের মতো সাজানো, opt-in; defaults = v4.6 row.
+    var accent: PersonalizeLogic.AccentTheme =
+        PersonalizeLogic.accentFor(null)
+        set(value) {
+            if (field != value) {
+                field = value
+                @Suppress("NotifyDataSetChanged")
+                notifyDataSetChanged()
+            }
+        }
+
+    var coverFiles: Map<String, File> = emptyMap()
+        set(value) {
+            field = value
+            @Suppress("NotifyDataSetChanged")
+            notifyDataSetChanged()
+        }
 
     init {
         setHasStableIds(true)
@@ -64,13 +85,39 @@ class PhotoFolderAdapter(
         if (newCount > 0) {
             holder.newBadge.text = newCount.toString()
             holder.newBadge.visibility = View.VISIBLE
+            holder.newBadge.backgroundTintList = if (accent.isDefault) {
+                null
+            } else {
+                android.content.res.ColorStateList.valueOf(
+                    Color.parseColor(accent.accentHex)
+                )
+            }
         } else {
             holder.newBadge.visibility = View.GONE
         }
-        ThumbnailLoader.loadPhoto(
-            holder.itemView.context.contentResolver, folder.cover, holder.cover
-        )
+        // v4.7: user's folder cover wins over the first photo.
+        val customCover = if (coverFiles.isEmpty() || folder.isAllPhotos) {
+            null
+        } else {
+            coverFiles[
+                PersonalizeLogic.folderKey(
+                    folder.photos.firstOrNull()?.relativePath, folder.name
+                )
+            ]
+        }
+        if (customCover != null) {
+            ThumbnailLoader.loadLocalFile(customCover, holder.cover)
+        } else {
+            ThumbnailLoader.loadPhoto(
+                holder.itemView.context.contentResolver,
+                folder.cover, holder.cover
+            )
+        }
         holder.itemView.setOnClickListener { onClick(folder) }
+        holder.itemView.setOnLongClickListener {
+            if (!folder.isAllPhotos) onLongClick(folder)
+            true
+        }
     }
 
     override fun onViewRecycled(holder: Holder) {

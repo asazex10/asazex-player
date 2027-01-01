@@ -16,6 +16,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -84,11 +88,14 @@ import com.asazex.player.data.VaultMoveController
 import com.asazex.player.data.VideoRepository
 import com.asazex.player.databinding.ActivityPlayerBinding
 import com.asazex.player.util.FormatUtils
+import com.asazex.player.util.KidsSleepLogic
 import com.asazex.player.util.MediaControls
 import com.asazex.player.data.AppSettings
 import com.asazex.player.util.PlayerGestureEngine
 import com.asazex.player.util.SettingsLogic
 import com.asazex.player.util.VaultLogic
+import com.asazex.player.ui.VoiceControl
+import com.asazex.player.util.VoiceCommandLogic
 import com.asazex.player.util.ZoomEngine
 import java.io.File
 import java.io.FileOutputStream
@@ -127,6 +134,9 @@ class PlayerActivity : AppCompatActivity() {
     private var streamTitle: String? = null
     private val isStream: Boolean get() = !streamUrl.isNullOrBlank()
     private var startIndex: Int = 0
+    // v4.8 কথা খোঁজো: exact start time from a dialogue hit;
+    // -1 = normal resume behaviour.
+    private var startMs: Long = -1L
     private var mediaType: String = MEDIA_VIDEO
     private val isAudio: Boolean get() = mediaType == MEDIA_AUDIO
     private var inPip: Boolean = false
@@ -147,6 +157,19 @@ class PlayerActivity : AppCompatActivity() {
     private var abStart = -1L
     private var abEnd = -1L
     private var sleepEndAt = 0L
+    // v4.6 ঘুম পাহারা (sleep guard): proximity/accelerometer only,
+    // no camera, no eye detection. See KidsSleepLogic.SleepGuard.
+    private val sleepGuard = KidsSleepLogic.SleepGuard()
+    private var sensorManager: SensorManager? = null
+    private var guardCovered = false
+    private var guardProximityNear: Boolean? = null
+    private var guardAccelZ: Float? = null
+    private var guardDimmed = false
+    private var guardSavedBrightness = -1f
+    private var guardPromptShowing = false
+    // v4.6 বাচ্চা লক প্লাস: player opened from the kids list; only
+    // the allowed videos are in the queue and More/PiP are blocked.
+    private var kidsMode = false
     private var scrubbing = false
     // v3.5 seek watchdog: if a seek leaves the player buffering with
     // playWhenReady set for too long, nudge it once (prepare + play)
@@ -182,6 +205,24 @@ class PlayerActivity : AppCompatActivity() {
     private val audioPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) attachExternalAudio(uri)
+        }
+
+    // v4.4 ভয়েস দিয়ে চালাও: microphone permission is asked only
+    // when the mic tool / More entry is tapped.
+    private var voiceControl: VoiceControl? = null
+    private var voiceWasPlaying = false
+    private val voicePermissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                startVoiceControl()
+            } else {
+                resumeAfterVoice()
+                toast(
+                    "মাইক্রোফোনের অনুমতি না দিলে ভয়েস দিয়ে চালানো যাবে না"
+                )
+            }
         }
 
     // v3.1 More-page file actions (Delete / Rename / Lock-in-Privacy),
@@ -370,6 +411,7 @@ class PlayerActivity : AppCompatActivity() {
         rotationMode = prefs.getInt(KEY_ROTATION, ROTATION_AUTO)
 
         mediaType = intent.getStringExtra(EXTRA_MEDIA_TYPE) ?: MEDIA_VIDEO
+        kidsMode = intent.getBooleanExtra(EXTRA_KIDS_MODE, false)
         videoIds = intent.getLongArrayExtra(EXTRA_VIDEO_IDS) ?: LongArray(0)
         directUris = intent.getStringArrayExtra(EXTRA_URIS) ?: emptyArray()
         directTitles = intent.getStringArrayExtra(EXTRA_TITLES) ?: emptyArray()
@@ -387,6 +429,7 @@ class PlayerActivity : AppCompatActivity() {
             mediaType = MEDIA_VIDEO
         }
         val count = if (directUris.isNotEmpty()) directUris.size else videoIds.size
+        startMs = intent.getLongExtra(EXTRA_START_MS, -1L)
         startIndex = intent.getIntExtra(EXTRA_INDEX, 0)
             .coerceIn(0, maxOf(0, count - 1))
         if (count == 0) {
@@ -422,7 +465,8 @@ class PlayerActivity : AppCompatActivity() {
         }
         applyResizeMode()
         binding.pipButton.visibility =
-            if (appSettings.pipEnabled) View.VISIBLE else View.GONE
+            if (appSettings.pipEnabled && !kidsMode) View.VISIBLE
+            else View.GONE
         updatePrevNextVisibility()
 
         binding.toolScroll.visibility =
@@ -433,6 +477,8 @@ class PlayerActivity : AppCompatActivity() {
         setupSeekBar()
         setupGestures()
         applyNightMode()
+        sleepGuard.enabled = appSettings.sleepGuard
+        sleepGuard.autoResume = appSettings.sleepGuardAutoResume
         applyRotation()
         initializePlayer()
         setControlsVisible(true)
@@ -578,14 +624,17 @@ class PlayerActivity : AppCompatActivity() {
         }
         val savedResumeMs = when {
             retryPositionMs >= 0 -> retryPositionMs
+            // v4.8: a dialogue hit opens at its exact time,
+            // ahead of any saved resume position.
+            startMs >= 0 -> startMs
             isStream -> 0L // streams never resume
             else -> store.resumePosition(currentMediaKey(startIndex))
         }
         // v2.9 Settings: Resume ask / always / never.
-        val resumeMs = if (retryPositionMs >= 0) savedResumeMs
+        val resumeMs = if (retryPositionMs >= 0 || startMs >= 0) savedResumeMs
         else SettingsLogic.effectiveResumeMs(appSettings.resumeMode, savedResumeMs)
         exoPlayer.setMediaItems(itemsWithSubtitle, effectiveIndex, resumeMs)
-        if (!isStream && retryIndex < 0 && SettingsLogic.resumeAction(
+        if (!isStream && retryIndex < 0 && startMs < 0 && SettingsLogic.resumeAction(
                 appSettings.resumeMode, savedResumeMs
             ) == SettingsLogic.ResumeAction.RESUME_WITH_PILL
         ) showResumeToast(startIndex)
@@ -967,6 +1016,9 @@ class PlayerActivity : AppCompatActivity() {
             scheduleHide()
         }
         binding.playPauseButton.setOnClickListener {
+            // v4.6: a manual tap overrides the sleep guard.
+            sleepGuard.onManualPlayPause()
+            restoreGuardDim()
             player?.let { if (it.isPlaying) it.pause() else it.play() }
             updatePlayPauseIcon()
             scheduleHide()
@@ -1035,6 +1087,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        registerSleepGuardSensors()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1121,7 +1174,8 @@ class PlayerActivity : AppCompatActivity() {
         ToolDef(KEY_SPEED, R.string.speed, 0, "1X"),
         ToolDef(KEY_SCREENSHOT, R.string.tool_screenshot, R.drawable.ic_screenshot),
         ToolDef(KEY_BACKGROUND, R.string.tool_background_play, R.drawable.ic_headphones),
-        ToolDef(KEY_ROTATION, R.string.tool_rotation, R.drawable.ic_p31_rotation_diamond)
+        ToolDef(KEY_ROTATION, R.string.tool_rotation, R.drawable.ic_p31_rotation_diamond),
+        ToolDef(KEY_VOICE, R.string.tool_voice, R.drawable.ic_mic)
     )
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -1353,6 +1407,7 @@ class PlayerActivity : AppCompatActivity() {
                     else "Background Play off"
                 )
             }
+            KEY_VOICE -> openVoiceControl()
             KEY_ROTATION -> {
                 val isLandscape = resources.configuration.orientation ==
                     Configuration.ORIENTATION_LANDSCAPE
@@ -1432,6 +1487,184 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 refreshToolStates()
             }
+            .showTracked()
+    }
+
+    // ----- v4.6 ঘুম পাহারা (sleep guard) -----
+    // No camera and no eye detection: the proximity sensor (screen
+    // covered) and accelerometer (phone face-down) are the only
+    // signals. Covered for 5 seconds while playing -> pause + dim.
+    // Uncovered -> resume by itself, or ask first (user setting).
+    // The existing sleep timer above is untouched.
+
+    private val guardTick = object : Runnable {
+        override fun run() {
+            feedSleepGuard()
+            if (sleepGuard.enabled) handler.postDelayed(this, 500L)
+        }
+    }
+
+    private val guardSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            when (event.sensor.type) {
+                Sensor.TYPE_PROXIMITY -> guardProximityNear =
+                    KidsSleepLogic.proximityNear(
+                        event.values[0], event.sensor.maximumRange
+                    )
+                Sensor.TYPE_ACCELEROMETER ->
+                    guardAccelZ = event.values[2]
+                else -> return
+            }
+            guardCovered = KidsSleepLogic.coveredState(
+                guardCovered, guardProximityNear, guardAccelZ
+            )
+            feedSleepGuard()
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun registerSleepGuardSensors() {
+        if (!sleepGuard.enabled || sensorManager != null) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            ?: return
+        sensorManager = sm
+        sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
+            sm.registerListener(
+                guardSensorListener, it, SensorManager.SENSOR_DELAY_NORMAL
+            )
+        }
+        sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+            sm.registerListener(
+                guardSensorListener, it, SensorManager.SENSOR_DELAY_NORMAL
+            )
+        }
+        handler.removeCallbacks(guardTick)
+        handler.postDelayed(guardTick, 500L)
+    }
+
+    private fun unregisterSleepGuardSensors() {
+        sensorManager?.unregisterListener(guardSensorListener)
+        sensorManager = null
+        handler.removeCallbacks(guardTick)
+        guardCovered = false
+        guardProximityNear = null
+        guardAccelZ = null
+    }
+
+    private fun feedSleepGuard() {
+        if (!sleepGuard.enabled || guardPromptShowing) return
+        val action = sleepGuard.onReading(
+            guardCovered,
+            player?.isPlaying == true,
+            System.currentTimeMillis()
+        )
+        when (action) {
+            KidsSleepLogic.GuardAction.PAUSE_AND_DIM -> {
+                player?.pause()
+                updatePlayPauseIcon()
+                dimForSleepGuard()
+                toast("ঘুম পাহারা: ফোন ঢাকা/উল্টানো, ভিডিও থামল")
+            }
+            KidsSleepLogic.GuardAction.RESUME -> {
+                restoreGuardDim()
+                player?.play()
+                updatePlayPauseIcon()
+            }
+            KidsSleepLogic.GuardAction.PROMPT_RESUME -> {
+                restoreGuardDim()
+                showGuardResumePrompt()
+            }
+            else -> {}
+        }
+    }
+
+    private fun dimForSleepGuard() {
+        if (guardDimmed) return
+        guardDimmed = true
+        guardSavedBrightness = window.attributes.screenBrightness
+        val attrs = window.attributes
+        attrs.screenBrightness = 0.01f
+        window.attributes = attrs
+        binding.nightOverlay.visibility = View.VISIBLE
+    }
+
+    private fun restoreGuardDim() {
+        if (!guardDimmed) return
+        guardDimmed = false
+        val attrs = window.attributes
+        attrs.screenBrightness = guardSavedBrightness
+        window.attributes = attrs
+        applyNightMode()
+    }
+
+    private fun showGuardResumePrompt() {
+        guardPromptShowing = true
+        AlertDialog.Builder(this)
+            .setTitle("ঘুম পাহারা")
+            .setMessage("ভিডিওটা আবার চালাব?")
+            .setPositiveButton("চালাও") { _, _ ->
+                guardPromptShowing = false
+                player?.play()
+                updatePlayPauseIcon()
+            }
+            .setNegativeButton("থাক") { _, _ ->
+                guardPromptShowing = false
+            }
+            .setOnCancelListener { guardPromptShowing = false }
+            .showTracked()
+    }
+
+    private fun showSleepGuardDialog() {
+        val labels = arrayOf(
+            if (sleepGuard.enabled) "ঘুম পাহারা: চালু (বন্ধ করতে চাপ দাও)"
+            else "ঘুম পাহারা: বন্ধ (চালু করতে চাপ দাও)",
+            if (sleepGuard.autoResume)
+                "ঢাকা সরলে: নিজে নিজে চলবে (বদলাতে চাপ দাও)"
+            else "ঢাকা সরলে: আগে জিজ্ঞেস করবে (বদলাতে চাপ দাও)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("ঘুম পাহারা")
+            .setMessage(
+                "ক্যামেরা দিয়ে চোখ দেখে না। ফোন উল্টালে বা পর্দা " +
+                    "ঢাকা পড়লে ৫ সেকেন্ড পর ভিডিও থামবে আর পর্দা " +
+                    "অন্ধকার হবে। ঢাকা সরলে আবার চলবে।"
+            )
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (sleepGuard.enabled) {
+                            val action = sleepGuard.onDisabled()
+                            appSettings.sleepGuard = false
+                            unregisterSleepGuardSensors()
+                            if (action ==
+                                KidsSleepLogic.GuardAction.RESUME
+                            ) {
+                                restoreGuardDim()
+                                player?.play()
+                                updatePlayPauseIcon()
+                            }
+                            toast("ঘুম পাহারা বন্ধ")
+                        } else {
+                            sleepGuard.enabled = true
+                            appSettings.sleepGuard = true
+                            registerSleepGuardSensors()
+                            toast("ঘুম পাহারা চালু")
+                        }
+                    }
+                    1 -> {
+                        sleepGuard.autoResume = !sleepGuard.autoResume
+                        appSettings.sleepGuardAutoResume =
+                            sleepGuard.autoResume
+                        toast(
+                            if (sleepGuard.autoResume)
+                                "ঢাকা সরলে নিজে নিজে চলবে"
+                            else "ঢাকা সরলে আগে জিজ্ঞেস করবে"
+                        )
+                    }
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
             .showTracked()
     }
 
@@ -2371,6 +2604,11 @@ class PlayerActivity : AppCompatActivity() {
      * Every cell wires to the existing real function.
      */
     private fun showGridMenu() {
+        // v4.6 বাচ্চা লক প্লাস: no More/Delete/Settings for kids.
+        if (kidsMode) {
+            toast("বাচ্চা লকে এটা বন্ধ আছে")
+            return
+        }
         val p = player ?: return
         val dialog = Dialog(this)
         val content = LinearLayout(this).apply {
@@ -2423,8 +2661,9 @@ class PlayerActivity : AppCompatActivity() {
             },
             GridItem(R.drawable.ic_share, "Share") { shareCurrentMedia() },
             GridItem(R.drawable.ic_p31_cut, "Cut") {
-                takeScreenshot()
-                toast("Frame saved. Clip cutting is not supported yet.")
+                // v4.2: real clip cutting (ক্লিপ কাটো) in the same
+                // cell that used to save a frame.
+                openClipCutter()
             },
             GridItem(R.drawable.ic_p31_bookmark, "Bookmark") {
                 showBookmarkDialog()
@@ -2599,6 +2838,8 @@ class PlayerActivity : AppCompatActivity() {
      */
     private fun showMoreListDialog() {
         val labels = arrayOf(
+            "দুই ভিডিও একসাথে", "ভয়েস দিয়ে চালাও", "ঘুম পাহারা",
+            "কথা খোঁজো",
             "Tools", "Delete", "Rename", "Lock", "Settings",
             "Help", "FAQ", "Check for updates", "Bug Report", "About"
         )
@@ -2606,27 +2847,215 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle("More")
             .setItems(labels) { _, which ->
                 when (which) {
-                    0 -> {
+                    // v4.3: two videos at once; this video is the
+                    // first, the picker chooses the second.
+                    0 -> openSplitPicker()
+                    1 -> openVoiceControl()
+                    2 -> showSleepGuardDialog()
+                    3 -> startActivity(
+                        Intent(this, DialogueSearchActivity::class.java)
+                    )
+                    4 -> {
                         toolsExpanded = true
                         buildToolRow()
                         setControlsVisible(true)
                     }
-                    1 -> confirmDeleteCurrent()
-                    2 -> showRenameCurrentDialog()
-                    3 -> lockCurrentInPrivacy()
-                    4 -> startActivity(
+                    5 -> confirmDeleteCurrent()
+                    6 -> showRenameCurrentDialog()
+                    7 -> lockCurrentInPrivacy()
+                    8 -> startActivity(
                         Intent(this, SettingsActivity::class.java)
                     )
-                    5 -> showHelpDialog()
-                    6 -> showFaqDialog()
-                    7 -> openUrl(
+                    9 -> showHelpDialog()
+                    10 -> showFaqDialog()
+                    11 -> openUrl(
                         "https://github.com/asazex10/asazex-player/releases"
                     )
-                    8 -> shareBugReport()
-                    9 -> showAboutDialog()
+                    12 -> shareBugReport()
+                    13 -> showAboutDialog()
                 }
             }
             .showTracked()
+    }
+
+    // ----- v4.4 ভয়েস দিয়ে চালাও (Bengali voice control) -----
+
+    private fun openVoiceControl() {
+        if (ContextCompat.checkSelfPermission(
+                this, Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startVoiceControl()
+        } else {
+            voiceWasPlaying = player?.isPlaying == true
+            voicePermissionLauncher.launch(
+                Manifest.permission.RECORD_AUDIO
+            )
+        }
+    }
+
+    private fun startVoiceControl() {
+        // Pause while listening so the video's own sound does not
+        // fight the microphone; resumed after, unless the command
+        // itself says pause/close.
+        voiceWasPlaying = player?.isPlaying == true
+        player?.pause()
+        setControlsVisible(true)
+        handler.removeCallbacks(hideRunnable)
+        if (voiceControl == null) {
+            voiceControl = VoiceControl(
+                activity = this,
+                hintText = "বলো: চালাও, থামাও, পরের ভিডিও, " +
+                    "শব্দ বাড়াও, চুপ, জোরে, আস্তে, " +
+                    "১০ সেকেন্ড আগে, ১০ সেকেন্ড পিছে, পুরো পর্দা, বন্ধ",
+                onHeard = { heard -> executeVoiceCommand(heard) },
+                onCancelledOrError = { resumeAfterVoice() }
+            )
+        }
+        voiceControl?.start()
+    }
+
+    private fun resumeAfterVoice() {
+        if (voiceWasPlaying) player?.play()
+        voiceWasPlaying = false
+        scheduleHide()
+    }
+
+    private fun executeVoiceCommand(heard: String) {
+        val parsed = VoiceCommandLogic.parse(heard)
+        val p = player
+        val wasPlaying = voiceWasPlaying
+        voiceWasPlaying = false
+        if (p == null) {
+            toast("শুনেছি: $heard")
+            return
+        }
+        when (parsed.command) {
+            VoiceCommandLogic.Command.PLAY -> p.play()
+            VoiceCommandLogic.Command.PAUSE -> p.pause()
+            VoiceCommandLogic.Command.NEXT -> {
+                if (p.hasNextMediaItem()) {
+                    p.seekToNextMediaItem()
+                    if (wasPlaying) p.play()
+                } else {
+                    toast("শেষ ভিডিও, পরেরটা নেই")
+                    if (wasPlaying) p.play()
+                }
+            }
+            VoiceCommandLogic.Command.PREVIOUS -> {
+                if (p.hasPreviousMediaItem()) {
+                    p.seekToPreviousMediaItem()
+                } else {
+                    p.seekTo(0)
+                }
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.VOLUME_UP -> {
+                if (muted) setMuted(false)
+                audioManager.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_RAISE,
+                    AudioManager.FLAG_SHOW_UI
+                )
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.VOLUME_DOWN -> {
+                audioManager.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.ADJUST_LOWER,
+                    AudioManager.FLAG_SHOW_UI
+                )
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.MUTE -> {
+                setMuted(true)
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.UNMUTE -> {
+                setMuted(false)
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.SPEED_UP,
+            VoiceCommandLogic.Command.SPEED_DOWN -> {
+                val next = VoiceCommandLogic.nextSpeed(
+                    p.playbackParameters.speed,
+                    parsed.command == VoiceCommandLogic.Command.SPEED_UP
+                )
+                p.setPlaybackSpeed(next)
+                showCenterLabel(formatSpeed(next).replace("×", "X"))
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.SEEK_FORWARD,
+            VoiceCommandLogic.Command.SEEK_BACKWARD -> {
+                val delta = parsed.seekSeconds * 1000L *
+                    if (parsed.command ==
+                        VoiceCommandLogic.Command.SEEK_FORWARD
+                    ) 1 else -1
+                val target = MediaControls.clampSeekTarget(
+                    p.currentPosition + delta, p.duration
+                )
+                seekAndRestore(target, wasPlaying)
+            }
+            VoiceCommandLogic.Command.FULLSCREEN -> {
+                // পুরো পর্দা: fill the screen (crop), said again
+                // goes back to fit.
+                resizeIndex = if (resizeIndex == 1) 0 else 1
+                applyResizeMode()
+                resetZoom()
+                applyResizeToolBackgrounds()
+                showCenterLabel(RESIZE_LABELS[resizeIndex])
+                if (wasPlaying) p.play()
+            }
+            VoiceCommandLogic.Command.CLOSE -> {
+                finish()
+                return
+            }
+            else -> {
+                toast(
+                    "বুঝতে পারিনি: $heard\n" +
+                        "বলো: চালাও, থামাও, পরের ভিডিও, শব্দ বাড়াও"
+                )
+                if (wasPlaying) p.play()
+                scheduleHide()
+                return
+            }
+        }
+        toast("শুনেছি: $heard — " + VoiceCommandLogic.labelBn(parsed))
+        updatePlayPauseIcon()
+        refreshToolStates()
+        scheduleHide()
+    }
+
+    private fun setMuted(value: Boolean) {
+        val p = player ?: return
+        if (muted == value) return
+        muted = value
+        if (muted) {
+            savedVolume = p.volume
+            p.volume = 0f
+        } else {
+            p.volume = if (savedVolume > 0f) savedVolume else 1f
+        }
+    }
+
+    /** v4.3 দুই ভিডিও একসাথে from the player More list. */
+    private fun openSplitPicker() {
+        val uri = currentMediaUri()
+        if (uri == null || isStream || isAudio ||
+            uri.scheme == "http" || uri.scheme == "https"
+        ) {
+            toast("এই ভিডিও দিয়ে দুই ভিডিও একসাথে করা যাবে না")
+            return
+        }
+        player?.pause()
+        startActivity(
+            SplitPickActivity.intent(
+                this,
+                uri,
+                binding.videoTitle.text.toString(),
+                player?.duration?.coerceAtLeast(0L) ?: 0L
+            )
+        )
     }
 
     private fun openUrl(url: String) {
@@ -3061,6 +3490,29 @@ class PlayerActivity : AppCompatActivity() {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         }
         return ContentUris.withAppendedId(collection, id)
+    }
+
+    /** v4.2 ক্লিপ কাটো from the player grid menu. Vault videos play
+     *  from a file URI here, so the clip screen warns that the saved
+     *  clip lands in the gallery, outside Privacy. */
+    private fun openClipCutter() {
+        val uri = currentMediaUri()
+        if (uri == null || isStream || isAudio ||
+            uri.scheme == "http" || uri.scheme == "https"
+        ) {
+            toast("এই ভিডিও থেকে ক্লিপ কাটা যাবে না")
+            return
+        }
+        player?.pause()
+        startActivity(
+            ClipActivity.intent(
+                this,
+                uri,
+                binding.videoTitle.text.toString(),
+                player?.duration?.coerceAtLeast(0L) ?: 0L,
+                fromVault = uri.scheme == "file"
+            )
+        )
     }
 
     private fun shareCurrentMedia() {
@@ -3626,6 +4078,13 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        // v4.6: sensors off while away; never leave the screen dimmed.
+        unregisterSleepGuardSensors()
+        if (sleepGuard.onLeave() ==
+            KidsSleepLogic.GuardAction.RESTORE_ONLY
+        ) {
+            restoreGuardDim()
+        }
         saveCurrentPosition()
         if (inPip || isFinishing || closedFromNotification) return
         if (backgroundPlay) {
@@ -3658,6 +4117,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        unregisterSleepGuardSensors()
+        restoreGuardDim()
+        voiceControl?.destroy()
+        voiceControl = null
         handler.removeCallbacksAndMessages(null)
         if (PlaybackHub.controller === mediaController) {
             PlaybackHub.controller = null
@@ -3706,6 +4169,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PATHS = "extra_paths"
         const val EXTRA_SUBTITLE_URI = "extra_subtitle_uri"
         const val EXTRA_SUBTITLE_NAME = "extra_subtitle_name"
+        const val EXTRA_KIDS_MODE = "extra_kids_mode"
+        const val EXTRA_START_MS = "extra_start_ms"
         const val EXTRA_STREAM_URL = "stream_url"
         const val EXTRA_STREAM_TITLE = "stream_title"
         const val MEDIA_VIDEO = "video"
@@ -3725,6 +4190,7 @@ class PlayerActivity : AppCompatActivity() {
         private const val KEY_SCREENSHOT = "screenshot"
         private const val KEY_BACKGROUND = "background"
         private const val KEY_ROTATION = "rotation"
+        private const val KEY_VOICE = "voice"
         private const val KEY_DECODER = "decoder"
         private const val KEY_SW_AUDIO = "sw_audio_decoder"
         private const val KEY_STEREO = "stereo_mode"
@@ -3746,7 +4212,7 @@ class PlayerActivity : AppCompatActivity() {
             PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
         )
         private val COLLAPSED_TOOLS = setOf(
-            KEY_EQUALIZER, KEY_SPEED, KEY_SCREENSHOT, KEY_BACKGROUND, KEY_ROTATION
+            KEY_EQUALIZER, KEY_SPEED, KEY_SCREENSHOT, KEY_BACKGROUND, KEY_ROTATION, KEY_VOICE
         )
         private val RESIZE_LABELS = listOf(
             "FIT TO SCREEN", "CROP", "100%", "STRETCH"

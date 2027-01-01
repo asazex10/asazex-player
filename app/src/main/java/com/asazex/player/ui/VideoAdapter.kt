@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.asazex.player.R
 import com.asazex.player.model.VideoItem
+import com.asazex.player.util.PersonalizeLogic
 import com.asazex.player.util.ThumbnailLoader
 
 class VideoAdapter(
@@ -35,6 +36,17 @@ class VideoAdapter(
     var showInfo: Boolean = true
     var showSrtBadge: Boolean = true
     var showResumeBar: Boolean = true
+
+    // v4.7 accent, opt-in; default blue = v4.6 colours exactly.
+    var accent: PersonalizeLogic.AccentTheme =
+        PersonalizeLogic.accentFor(null)
+        set(value) {
+            if (field != value) {
+                field = value
+                @Suppress("NotifyDataSetChanged")
+                notifyDataSetChanged()
+            }
+        }
     private var videos: List<VideoItem> = emptyList()
 
     init {
@@ -82,7 +94,11 @@ class VideoAdapter(
         // v3.9 selection: blue-grey row, cyan title, check on thumb.
         val selected = "v${video.id}" in selectedKeys
         holder.title.setTextColor(
-            if (selected) Color.parseColor("#4FC3F7") else holder.titleColor
+            if (selected) {
+                Color.parseColor(accent.highlightHex)
+            } else {
+                holder.titleColor
+            }
         )
         holder.itemView.setBackgroundColor(
             if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
@@ -95,6 +111,17 @@ class VideoAdapter(
             } else {
                 View.GONE
             }
+        // v4.7: NEW label + resume bar follow the accent; the
+        // default blue keeps pink NEW and the blue bar as before.
+        val accentTint = if (accent.isDefault) {
+            null
+        } else {
+            android.content.res.ColorStateList.valueOf(
+                Color.parseColor(accent.accentHex)
+            )
+        }
+        holder.newLabel.backgroundTintList = accentTint
+        holder.resumeProgress.progressTintList = accentTint
         holder.subtitle.text = video.subtitleText
         holder.subtitle.visibility =
             if (showInfo || gridMode) View.VISIBLE else View.GONE

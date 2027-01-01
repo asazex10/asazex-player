@@ -11,6 +11,9 @@
     <!-- v2.4 Admin Sync: internet is used ONLY for the opt-in admin
          account sync (metadata only). Playback/vault stay local. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- v4.4 Bengali voice control: microphone is asked only when
+         the mic tool / voice menu entry is tapped. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -19,6 +22,12 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"
@@ -82,6 +91,46 @@
 
         <activity
             android:name=".PhotoViewActivity"
+            android:exported="false" />
+
+        <!-- v4.1 duplicate finder / storage view -->
+        <activity
+            android:name=".ToolsActivity"
+            android:exported="false" />
+
+        <!-- v4.2 video clip cutting -->
+        <activity
+            android:name=".ClipActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
+        <!-- v4.3 two videos at once (split screen + second picker) -->
+        <activity
+            android:name=".SplitPickActivity"
+            android:exported="false" />
+
+        <!-- v4.6 বাচ্চা লক প্লাস (setup + locked kids list) -->
+        <activity
+            android:name=".KidsActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
+        <!-- v4.8 ভিডিওর ভেতরে কথা খোঁজা -->
+        <activity
+            android:name=".DialogueSearchActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- v4.5 GIF maker -->
+        <activity
+            android:name=".GifActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false" />
+
+        <activity
+            android:name=".SplitActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false" />
             <provider
             android:name="androidx.core.content.FileProvider"

@@ -64,6 +64,10 @@ class ProfileActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_profile)
+        // v4.7 accent colour for primary buttons (default = unchanged).
+        com.asazex.player.ui.PersonalizeUi.tintAccentButtons(
+            findViewById(android.R.id.content), this
+        )
         settings = AppSettings(this)
         applyThemeBackground()
         findViewById<View>(R.id.profileBack).setOnClickListener { finish() }
