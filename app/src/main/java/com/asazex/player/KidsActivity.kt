@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.appcompat.app.AlertDialog
+import com.asazex.player.ui.PlainDialogs
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -258,14 +258,13 @@ class KidsActivity : AppCompatActivity() {
             addView(pinInput)
             addView(confirmInput)
         }
-        AlertDialog.Builder(this)
-            .setTitle("বড়দের PIN বসাও")
-            .setMessage(
-                "এই PIN দিয়ে বাচ্চা লক থেকে বের হওয়া যাবে। " +
-                    "Privacy-র PIN থেকে আলাদা রাখা ভালো।"
-            )
-            .setView(box)
-            .setPositiveButton("বসাও") { _, _ ->
+        PlainDialogs.show(
+            this, "বড়দের PIN বসাও",
+            message = "এই PIN দিয়ে বাচ্চা লক থেকে বের হওয়া যাবে। " +
+                "Privacy-র PIN থেকে আলাদা রাখা ভালো।",
+            content = box,
+            actions = listOf(
+                PlainDialogs.Action("বসাও", primary = true) {
                 val pin = PinLogic.sanitizeInput(pinInput.text.toString())
                 val confirm =
                     PinLogic.sanitizeInput(confirmInput.text.toString())
@@ -285,9 +284,10 @@ class KidsActivity : AppCompatActivity() {
                         this, "PIN হবে ঠিক ৪টা সংখ্যা", Toast.LENGTH_LONG
                     ).show()
                 }
-            }
-            .setNegativeButton("বাতিল", null)
-            .show()
+                },
+                PlainDialogs.Action("বাতিল")
+            )
+        )
     }
 
     private fun allowedVideos(): List<VideoItem> = allVideos.filter {
@@ -357,10 +357,11 @@ class KidsActivity : AppCompatActivity() {
             )
             gravity = Gravity.CENTER
         }
-        AlertDialog.Builder(this)
-            .setTitle("বাচ্চা লক থেকে বের হও")
-            .setView(pinInput)
-            .setPositiveButton("বের হও") { _, _ ->
+        PlainDialogs.show(
+            this, "বাচ্চা লক থেকে বের হও",
+            content = pinInput,
+            actions = listOf(
+                PlainDialogs.Action("বের হও", primary = true) {
                 val pin = PinLogic.sanitizeInput(pinInput.text.toString())
                 if (store.verifyPin(pin)) {
                     wrongPinTries = 0
@@ -381,9 +382,10 @@ class KidsActivity : AppCompatActivity() {
                         this, "PIN ভুল হয়েছে", Toast.LENGTH_LONG
                     ).show()
                 }
-            }
-            .setNegativeButton("বাতিল", null)
-            .show()
+                },
+                PlainDialogs.Action("বাতিল")
+            )
+        )
     }
 
     private fun playAllowed(videos: List<VideoItem>, index: Int) {

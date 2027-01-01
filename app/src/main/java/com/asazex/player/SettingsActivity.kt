@@ -15,6 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import com.asazex.player.ui.PlainDialogs
 import androidx.appcompat.app.AppCompatActivity
 import com.asazex.player.data.AppSettings
 import com.asazex.player.data.PersonalizeStore
@@ -245,13 +246,13 @@ class SettingsActivity : AppCompatActivity() {
         } else {
             arrayOf("গ্যালারি থেকে ছবি বাছো")
         }
-        AlertDialog.Builder(this)
-            .setTitle("পিছনের ছবি")
-            .setMessage(
-                "হোম পর্দার পিছনে তোমার ছবি থাকবে, লেখা পড়া যায় " +
-                    "এমনভাবে ছবির উপর হালকা অন্ধকার থাকবে।"
-            )
-            .setItems(labels) { _, which ->
+        PlainDialogs.show(
+            this, "পিছনের ছবি",
+            message = "হোম পর্দার পিছনে তোমার ছবি থাকবে, লেখা পড়া যায় " +
+                "এমনভাবে ছবির উপর হালকা অন্ধকার থাকবে।",
+            items = labels.toList(),
+            actions = listOf(PlainDialogs.Action(getString(R.string.cancel))),
+            onItem = { which ->
                 if (store.hasBackground && which == 1) {
                     store.clearBackground()
                     Toast.makeText(
@@ -263,8 +264,7 @@ class SettingsActivity : AppCompatActivity() {
                     backgroundLauncher.launch("image/*")
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        )
     }
 
     /** v4.7: accent colour; নীল is the original look. */
@@ -457,16 +457,18 @@ class SettingsActivity : AppCompatActivity() {
             "সব ফোল্ডারের লাল সংখ্যা আর NEW মুছে যাবে",
             ""
         ) {
-            AlertDialog.Builder(this)
-                .setTitle("সব ভিডিও দেখা হয়েছে ধরো")
-                .setMessage(
-                    "সব ভিডিও দেখা হয়েছে বলে ধরা হবে। সব ফোল্ডারের " +
-                        "লাল সংখ্যা আর ভিডিওর NEW লেখা মুছে যাবে। " +
-                        "এরপর নতুন ভিডিও এলে আবার NEW আর লাল সংখ্যা আসবে।"
+            PlainDialogs.show(
+                this, "সব ভিডিও দেখা হয়েছে ধরো",
+                message = "সব ভিডিও দেখা হয়েছে বলে ধরা হবে। সব ফোল্ডারের " +
+                    "লাল সংখ্যা আর ভিডিওর NEW লেখা মুছে যাবে। " +
+                    "এরপর নতুন ভিডিও এলে আবার NEW আর লাল সংখ্যা আসবে।",
+                actions = listOf(
+                    PlainDialogs.Action("হ্যাঁ, ধরো", primary = true) {
+                        markAllVideosWatched()
+                    },
+                    PlainDialogs.Action(getString(R.string.cancel))
                 )
-                .setPositiveButton("হ্যাঁ, ধরো") { _, _ -> markAllVideosWatched() }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            )
         }
         choiceRow(
             "Default view", "ভিডিও তালিকা কীভাবে দেখাবে",
@@ -492,9 +494,13 @@ class SettingsActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
             } else {
-                AlertDialog.Builder(this)
-                    .setTitle("Hidden folders — tap to show again")
-                    .setItems(hidden.toTypedArray()) { _, which ->
+                PlainDialogs.show(
+                    this, "Hidden folders — tap to show again",
+                    items = hidden,
+                    actions = listOf(
+                        PlainDialogs.Action(getString(R.string.cancel))
+                    ),
+                    onItem = { which ->
                         settings.unhideFolder(hidden[which])
                         Toast.makeText(
                             this, "${hidden[which]} আবার দেখাবে",
@@ -502,8 +508,7 @@ class SettingsActivity : AppCompatActivity() {
                         ).show()
                         buildContent()
                     }
-                    .setNegativeButton(R.string.cancel, null)
-                    .show()
+                )
             }
         }
     }
@@ -924,16 +929,13 @@ class SettingsActivity : AppCompatActivity() {
         title: String, labels: List<String>, current: Int,
         onPick: (Int) -> Unit
     ) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(
-                labels.toTypedArray(), current.coerceIn(0, labels.size - 1)
-            ) { dialog, which ->
-                dialog.dismiss()
-                onPick(which)
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        PlainDialogs.show(
+            this, title,
+            items = labels,
+            checkedIndex = current.coerceIn(0, labels.size - 1),
+            actions = listOf(PlainDialogs.Action(getString(R.string.cancel))),
+            onItem = { which -> onPick(which) }
+        )
     }
 
     private fun pickLanguage(current: String, onPick: (String) -> Unit) {

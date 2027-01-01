@@ -29,6 +29,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import com.asazex.player.ui.PlainDialogs
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -1689,18 +1690,20 @@ class MainActivity : AppCompatActivity() {
      * is MP3, otherwise .m4a, which plays everywhere. No fake MP3.
      */
     private fun showExtractAudioDialog(video: VideoItem) {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_convert_mp3)
-            .setMessage(
-                "ভিডিওর শব্দটা আলাদা করে Music/NSPlayer ফোল্ডারে সেভ হবে, " +
-                    "আসল মানেই থাকবে।\n\n" +
-                    "একটা কথা: ফোনে MP3 বানানোর ব্যবস্থা নেই, তাই মিথ্যা MP3 " +
-                    "বানাব না। ভিডিওর শব্দ নিজেই MP3 হলে .mp3 ফাইল পাবে, " +
-                    "না হলে .m4a ফাইল পাবে — .m4a সব প্লেয়ারেই চলে, মান একই।"
+        PlainDialogs.show(
+            this, getString(R.string.menu_convert_mp3),
+            message = "ভিডিওর শব্দটা আলাদা করে Music/NSPlayer ফোল্ডারে সেভ হবে, " +
+                "আসল মানেই থাকবে।\n\n" +
+                "একটা কথা: ফোনে MP3 বানানোর ব্যবস্থা নেই, তাই মিথ্যা MP3 " +
+                "বানাব না। ভিডিওর শব্দ নিজেই MP3 হলে .mp3 ফাইল পাবে, " +
+                "না হলে .m4a ফাইল পাবে — .m4a সব প্লেয়ারেই চলে, মান একই।",
+            actions = listOf(
+                PlainDialogs.Action("শব্দ বের করো", primary = true) {
+                    extractAudio(video)
+                },
+                PlainDialogs.Action(getString(R.string.cancel))
             )
-            .setPositiveButton("শব্দ বের করো") { _, _ -> extractAudio(video) }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        )
     }
 
     private fun extractAudio(video: VideoItem) {

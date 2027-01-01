@@ -11,7 +11,6 @@ import android.view.Gravity
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import com.asazex.player.R
 import com.asazex.player.util.VoiceCommandLogic
 
@@ -37,7 +36,7 @@ class VoiceControl(
     private val onCancelledOrError: () -> Unit = {}
 ) {
     private var recognizer: SpeechRecognizer? = null
-    private var dialog: AlertDialog? = null
+    private var dialog: android.app.Dialog? = null
     private var statusView: TextView? = null
     private var heardView: TextView? = null
     private var languageIndex = 0
@@ -51,14 +50,16 @@ class VoiceControl(
     fun start() {
         if (!finished) return
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
-            AlertDialog.Builder(activity)
-                .setTitle("ভয়েস দিয়ে চালাও")
-                .setMessage(VoiceCommandLogic.unavailableMessageBn())
-                .setPositiveButton(R.string.ok) { _, _ ->
-                    onCancelledOrError()
-                }
-                .setOnCancelListener { onCancelledOrError() }
-                .show()
+            PlainDialogs.show(
+                activity, "ভয়েস দিয়ে চালাও",
+                message = VoiceCommandLogic.unavailableMessageBn(),
+                actions = listOf(
+                    PlainDialogs.Action(
+                        activity.getString(R.string.ok), primary = true
+                    ) { onCancelledOrError() }
+                ),
+                onCancel = { onCancelledOrError() }
+            )
             return
         }
         finished = false
@@ -105,12 +106,14 @@ class VoiceControl(
             addView(heard)
             addView(hint)
         }
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("ভয়েস দিয়ে চালাও")
-            .setView(content)
-            .setNegativeButton("বন্ধ করো") { _, _ -> cancel() }
-            .setOnCancelListener { cancel() }
-            .show()
+        dialog = PlainDialogs.show(
+            activity, "ভয়েস দিয়ে চালাও",
+            content = content,
+            actions = listOf(
+                PlainDialogs.Action("বন্ধ করো") { cancel() }
+            ),
+            onCancel = { cancel() }
+        )
     }
 
     private fun startListening() {
@@ -227,15 +230,19 @@ class VoiceControl(
             onCancelledOrError()
             return
         }
-        AlertDialog.Builder(activity)
-            .setTitle("ভয়েস দিয়ে চালাও")
-            .setMessage(message)
-            .setPositiveButton("আবার চেষ্টা করো") { _, _ -> start() }
-            .setNegativeButton(R.string.cancel) { _, _ ->
-                onCancelledOrError()
-            }
-            .setOnCancelListener { onCancelledOrError() }
-            .show()
+        PlainDialogs.show(
+            activity, "ভয়েস দিয়ে চালাও",
+            message = message,
+            actions = listOf(
+                PlainDialogs.Action("আবার চেষ্টা করো", primary = true) {
+                    start()
+                },
+                PlainDialogs.Action(activity.getString(R.string.cancel)) {
+                    onCancelledOrError()
+                }
+            ),
+            onCancel = { onCancelledOrError() }
+        )
     }
 
     private fun cancel() {

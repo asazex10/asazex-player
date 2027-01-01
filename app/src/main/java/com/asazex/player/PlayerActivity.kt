@@ -57,6 +57,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import com.asazex.player.ui.PlainDialogs
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -1600,19 +1601,22 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showGuardResumePrompt() {
         guardPromptShowing = true
-        AlertDialog.Builder(this)
-            .setTitle("ঘুম পাহারা")
-            .setMessage("ভিডিওটা আবার চালাব?")
-            .setPositiveButton("চালাও") { _, _ ->
-                guardPromptShowing = false
-                player?.play()
-                updatePlayPauseIcon()
-            }
-            .setNegativeButton("থাক") { _, _ ->
-                guardPromptShowing = false
-            }
-            .setOnCancelListener { guardPromptShowing = false }
-            .showTracked()
+        val dialog = PlainDialogs.show(
+            this, "ঘুম পাহারা",
+            message = "ভিডিওটা আবার চালাব?",
+            actions = listOf(
+                PlainDialogs.Action("চালাও", primary = true) {
+                    guardPromptShowing = false
+                    player?.play()
+                    updatePlayPauseIcon()
+                },
+                PlainDialogs.Action("থাক") {
+                    guardPromptShowing = false
+                }
+            ),
+            onCancel = { guardPromptShowing = false }
+        )
+        trackDialog(dialog)
     }
 
     private fun showSleepGuardDialog() {
@@ -1623,14 +1627,14 @@ class PlayerActivity : AppCompatActivity() {
                 "ঢাকা সরলে: নিজে নিজে চলবে (বদলাতে চাপ দাও)"
             else "ঢাকা সরলে: আগে জিজ্ঞেস করবে (বদলাতে চাপ দাও)"
         )
-        AlertDialog.Builder(this)
-            .setTitle("ঘুম পাহারা")
-            .setMessage(
-                "ক্যামেরা দিয়ে চোখ দেখে না। ফোন উল্টালে বা পর্দা " +
-                    "ঢাকা পড়লে ৫ সেকেন্ড পর ভিডিও থামবে আর পর্দা " +
-                    "অন্ধকার হবে। ঢাকা সরলে আবার চলবে।"
-            )
-            .setItems(labels) { _, which ->
+        val dialog = PlainDialogs.show(
+            this, "ঘুম পাহারা",
+            message = "ক্যামেরা দিয়ে চোখ দেখে না। ফোন উল্টালে বা পর্দা " +
+                "ঢাকা পড়লে ৫ সেকেন্ড পর ভিডিও থামবে আর পর্দা " +
+                "অন্ধকার হবে। ঢাকা সরলে আবার চলবে।",
+            items = labels.toList(),
+            actions = listOf(PlainDialogs.Action(getString(R.string.cancel))),
+            onItem = { which ->
                 when (which) {
                     0 -> {
                         if (sleepGuard.enabled) {
@@ -1664,8 +1668,8 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
             }
-            .setNegativeButton(R.string.cancel, null)
-            .showTracked()
+        )
+        trackDialog(dialog)
     }
 
     private fun handleAbRepeat() {

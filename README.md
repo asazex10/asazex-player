@@ -564,3 +564,6 @@ license file if you redistribute it.
 ### v1.0
 - First release: folder gallery, Media3 player with gestures, speed and
   track selection, resume, and Picture-in-Picture
+
+## v4.9
+- Fix dialogs that showed only Cancel (background photo, sleep guard): plain custom dialogs with visible buttons; converted duplicate-delete, kids PIN, voice, extract-audio, colour pick and mark-all-watched dialogs too.

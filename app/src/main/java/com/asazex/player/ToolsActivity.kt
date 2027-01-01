@@ -24,7 +24,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
+import com.asazex.player.ui.PlainDialogs
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.asazex.player.data.AppSettings
@@ -606,29 +606,31 @@ class ToolsActivity : AppCompatActivity() {
         }
         val fully = DuplicateLogic.fullySelectedGroups(groups, selectedKeys)
         if (fully.isNotEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("একটা কপি রাখতেই হবে")
-                .setMessage(
-                    "${fully.size} রকম ফাইলের সব কপিই বাছাই করা হয়েছে। " +
-                        "সব মুছলে ফাইলটা পুরোপুরি চলে যাবে। " +
-                        "প্রতিটার অন্তত একটা কপির টিক তুলে দাও।"
+            PlainDialogs.show(
+                this, "একটা কপি রাখতেই হবে",
+                message = "${fully.size} রকম ফাইলের সব কপিই বাছাই করা হয়েছে। " +
+                    "সব মুছলে ফাইলটা পুরোপুরি চলে যাবে। " +
+                    "প্রতিটার অন্তত একটা কপির টিক তুলে দাও।",
+                actions = listOf(
+                    PlainDialogs.Action("ঠিক আছে", primary = true)
                 )
-                .setPositiveButton("ঠিক আছে", null)
-                .show()
+            )
             return
         }
         val bytes = DuplicateLogic.selectedBytes(groups, selectedKeys)
-        AlertDialog.Builder(this)
-            .setTitle("মুছে ফেলবে?")
-            .setMessage(
-                "${selectedKeys.size}টি বাড়তি কপি মুছে যাবে, " +
-                    "${FormatUtils.fileSize(bytes)} জায়গা খালি হবে। " +
-                    "রেখে দেওয়া কপিগুলো থাকবে। " +
-                    "ফোন অনুমতি চাইলে Allow/Delete চাপো।"
+        PlainDialogs.show(
+            this, "মুছে ফেলবে?",
+            message = "${selectedKeys.size}টি বাড়তি কপি মুছে যাবে, " +
+                "${FormatUtils.fileSize(bytes)} জায়গা খালি হবে। " +
+                "রেখে দেওয়া কপিগুলো থাকবে। " +
+                "ফোন অনুমতি চাইলে Allow/Delete চাপো।",
+            actions = listOf(
+                PlainDialogs.Action("মুছে ফেলো", primary = true) {
+                    deleteSelected()
+                },
+                PlainDialogs.Action(getString(R.string.cancel))
             )
-            .setPositiveButton("মুছে ফেলো") { _, _ -> deleteSelected() }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        )
     }
 
     private fun deleteSelected() {
