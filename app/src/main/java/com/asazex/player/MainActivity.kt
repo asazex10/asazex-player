@@ -1383,48 +1383,7 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        val store = PlaylistStore(this)
-        val playlists = store.playlists()
-        val labels = playlists.map {
-            getString(R.string.playlist_count, it.name, it.videoIds.size)
-        } + getString(R.string.playlist_new)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_add_playlist)
-            .setItems(labels.toTypedArray()) { _, which ->
-                if (which < playlists.size) {
-                    videos.forEach { store.addVideo(playlists[which].name, it.id) }
-                    Toast.makeText(
-                        this,
-                        getString(R.string.playlist_added, playlists[which].name),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    exitSelection()
-                } else {
-                    val input = EditText(this).apply {
-                        hint = getString(R.string.playlist_name_hint)
-                        inputType = InputType.TYPE_CLASS_TEXT
-                    }
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.playlist_new)
-                        .setView(input)
-                        .setPositiveButton(R.string.ok) { _, _ ->
-                            val name = input.text.toString().trim()
-                            if (name.isNotEmpty()) {
-                                videos.forEach { store.addVideo(name, it.id) }
-                                Toast.makeText(
-                                    this,
-                                    getString(R.string.playlist_added, name),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                exitSelection()
-                            }
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        showAddVideosToPlaylist(videos) { exitSelection() }
     }
 
     private fun lockSelectedInPrivate() {
@@ -1991,74 +1950,91 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAddToPlaylist(video: VideoItem) {
+        showAddVideosToPlaylist(listOf(video)) {}
+    }
+
+    /**
+     * v5.0: Add To Playlist offers every existing playlist plus
+     * '+ নতুন প্লেলিস্ট' (create and add in one go), deduped, in a
+     * plain dialog whose buttons always show. Used by the video
+     * menu and by multi-select.
+     */
+    private fun showAddVideosToPlaylist(
+        videos: List<VideoItem>,
+        onDone: () -> Unit
+    ) {
+        if (videos.isEmpty()) return
         val store = PlaylistStore(this)
         val playlists = store.playlists()
         val labels = playlists.map {
-            getString(R.string.playlist_count, it.name, it.videoIds.size)
-        } + getString(R.string.playlist_new)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_add_playlist)
-            .setItems(labels.toTypedArray()) { _, which ->
+            "${it.name} (${it.videoIds.size}টি ভিডিও)"
+        } + "+ নতুন প্লেলিস্ট"
+        PlainDialogs.show(
+            this,
+            title = "Add To Playlist",
+            message = "কোন প্লেলিস্টে যোগ করবে?",
+            items = labels,
+            onItem = { which ->
                 if (which < playlists.size) {
-                    store.addVideo(playlists[which].name, video.id)
+                    val name = playlists[which].name
+                    val added = store.addVideos(name, videos.map { it.id })
                     Toast.makeText(
                         this,
-                        getString(R.string.playlist_added, playlists[which].name),
+                        if (added > 0) {
+                            "\"$name\" প্লেলিস্টে যোগ হয়েছে"
+                        } else {
+                            "আগেই \"$name\" প্লেলিস্টে আছে"
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
+                    onDone()
                 } else {
                     val input = EditText(this).apply {
-                        hint = getString(R.string.playlist_name_hint)
+                        hint = "প্লেলিস্টের নাম"
                         inputType = InputType.TYPE_CLASS_TEXT
+                        setTextColor(android.graphics.Color.parseColor("#F5F8FB"))
+                        setHintTextColor(
+                            android.graphics.Color.parseColor("#93A1B0")
+                        )
                     }
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.playlist_new)
-                        .setView(input)
-                        .setPositiveButton(R.string.ok) { _, _ ->
-                            val name = input.text.toString().trim()
-                            if (name.isNotEmpty()) {
-                                store.addVideo(name, video.id)
-                                Toast.makeText(
-                                    this,
-                                    getString(R.string.playlist_added, name),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
+                    PlainDialogs.show(
+                        this,
+                        title = "নতুন প্লেলিস্ট",
+                        message = "প্লেলিস্টের একটা নাম দাও। " +
+                            "ভিডিওটা সাথে সাথে যোগ হয়ে যাবে।",
+                        content = input,
+                        actions = listOf(
+                            PlainDialogs.Action("বানাও", primary = true) {
+                                val name = input.text.toString().trim()
+                                if (name.isEmpty()) {
+                                    Toast.makeText(
+                                        this, "নাম দাও আগে",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    store.addVideos(
+                                        name, videos.map { it.id }
+                                    )
+                                    Toast.makeText(
+                                        this,
+                                        "\"$name\" প্লেলিস্টে যোগ হয়েছে",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    onDone()
+                                }
+                            },
+                            PlainDialogs.Action("Cancel")
+                        )
+                    )
                 }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+            },
+            actions = listOf(PlainDialogs.Action("Cancel"))
+        )
     }
 
+    /** v5.0: real Playlists screen, no dead-end dialog. */
     private fun showPlaylists() {
-        val playlists = PlaylistStore(this).playlists()
-        if (playlists.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.menu_playlists)
-                .setMessage(R.string.playlist_empty)
-                .setPositiveButton(R.string.ok, null)
-                .show()
-            return
-        }
-        val labels = playlists.map {
-            getString(R.string.playlist_count, it.name, it.videoIds.size)
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.menu_playlists)
-            .setItems(labels.toTypedArray()) { _, which ->
-                val byId = allVideos.associateBy { it.id }
-                val videos = playlists[which].videoIds.mapNotNull { byId[it] }
-                if (videos.isEmpty()) {
-                    Toast.makeText(this, R.string.no_videos, Toast.LENGTH_SHORT).show()
-                } else {
-                    openPlayer(videos, 0)
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        startActivity(Intent(this, PlaylistsActivity::class.java))
     }
 
     private fun confirmDeleteVideo(video: VideoItem) {

@@ -122,6 +122,12 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- v5.0 Playlists screen -->
+        <activity
+            android:name=".PlaylistsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- v4.5 GIF maker -->
         <activity
             android:name=".GifActivity"

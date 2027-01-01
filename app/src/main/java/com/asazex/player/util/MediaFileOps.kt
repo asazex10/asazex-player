@@ -59,6 +59,102 @@ object MediaFileOps {
         }
     }
 
+    /** Clean a user-typed playlist name (control chars stripped). */
+    fun cleanPlaylistName(name: String): String =
+        name.replace(Regex("[\\u0000-\\u001F\\n\\r]"), " ").trim()
+
+    /**
+     * v5.0: create an empty playlist. Returns the new list, or null
+     * when the name is blank or already taken (case-insensitive).
+     */
+    fun createPlaylist(
+        playlists: List<Playlist>,
+        name: String
+    ): List<Playlist>? {
+        val clean = cleanPlaylistName(name)
+        if (clean.isEmpty()) return null
+        if (playlists.any { it.name.equals(clean, ignoreCase = true) }) {
+            return null
+        }
+        return playlists + Playlist(clean, emptyList())
+    }
+
+    /** v5.0: add many videos at once, deduped. Returns list + how many were new. */
+    fun addManyToPlaylist(
+        playlists: List<Playlist>,
+        name: String,
+        videoIds: List<Long>
+    ): Pair<List<Playlist>, Int> {
+        val clean = cleanPlaylistName(name)
+        if (clean.isEmpty()) return playlists to 0
+        val existing = playlists.firstOrNull {
+            it.name.equals(clean, ignoreCase = true)
+        }
+        val fresh = videoIds.distinct()
+            .filter { existing == null || it !in existing.videoIds }
+        val updated = if (existing == null) {
+            playlists + Playlist(clean, fresh)
+        } else {
+            playlists.map {
+                if (it === existing) {
+                    it.copy(videoIds = it.videoIds + fresh)
+                } else {
+                    it
+                }
+            }
+        }
+        return updated to fresh.size
+    }
+
+    /** v5.0: remove one video from a playlist (file itself untouched). */
+    fun removeFromPlaylist(
+        playlists: List<Playlist>,
+        name: String,
+        videoId: Long
+    ): List<Playlist> = playlists.map {
+        if (it.name.equals(name, ignoreCase = true)) {
+            it.copy(videoIds = it.videoIds - videoId)
+        } else {
+            it
+        }
+    }
+
+    /**
+     * v5.0: rename a playlist, keeping its videos and position.
+     * Returns the new list, or null when the new name is blank or
+     * already taken by another playlist.
+     */
+    fun renamePlaylist(
+        playlists: List<Playlist>,
+        oldName: String,
+        newName: String
+    ): List<Playlist>? {
+        val clean = cleanPlaylistName(newName)
+        if (clean.isEmpty()) return null
+        if (playlists.any {
+                !it.name.equals(oldName, ignoreCase = true) &&
+                    it.name.equals(clean, ignoreCase = true)
+            }
+        ) {
+            return null
+        }
+        return playlists.map {
+            if (it.name.equals(oldName, ignoreCase = true)) {
+                it.copy(name = clean)
+            } else {
+                it
+            }
+        }
+    }
+
+    /** v5.0: delete a playlist (videos themselves untouched). */
+    fun deletePlaylist(
+        playlists: List<Playlist>,
+        name: String
+    ): List<Playlist> = playlists.filterNot {
+        it.name.equals(name, ignoreCase = true)
+    }
+
     // ----- Cut range -----
 
     /**

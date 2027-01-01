@@ -567,3 +567,6 @@ license file if you redistribute it.
 
 ## v4.9
 - Fix dialogs that showed only Cancel (background photo, sleep guard): plain custom dialogs with visible buttons; converted duplicate-delete, kids PIN, voice, extract-audio, colour pick and mark-all-watched dialogs too.
+
+## v5.0
+- Real Playlists screen: Video Playlist chip opens playlist list with counts, create/rename/delete, open a playlist to see and play its videos, remove videos from a playlist; Add To Playlist offers existing playlists plus create-new. No more dead-end empty dialog.
