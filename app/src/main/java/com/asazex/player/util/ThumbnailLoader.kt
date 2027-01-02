@@ -16,7 +16,11 @@ import com.asazex.player.model.VideoItem
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Loads video/audio thumbnails off the main thread.
@@ -26,8 +30,41 @@ import java.util.concurrent.Executors
  */
 object ThumbnailLoader {
 
-    private val executor = Executors.newFixedThreadPool(4)
+    // v5.1: newest request first. During a fast fling the rows now
+    // on screen were requested last, so they decode before stale
+    // queued rows that already scrolled past (those are also
+    // skipped entirely once every waiter has cancelled, below).
+    private class PrioritizedTask(
+        private val sequence: Long,
+        private val task: Runnable
+    ) : Runnable, Comparable<PrioritizedTask> {
+        override fun run() = task.run()
+        override fun compareTo(other: PrioritizedTask): Int =
+            other.sequence.compareTo(sequence)
+    }
+
+    private val sequence = AtomicLong(0)
+    private val executor = ThreadPoolExecutor(
+        4, 4, 0L, TimeUnit.MILLISECONDS, PriorityBlockingQueue<Runnable>()
+    )
+
+    private fun enqueue(task: Runnable) {
+        executor.execute(
+            PrioritizedTask(sequence.incrementAndGet(), task)
+        )
+    }
+
+    /** Run before queued thumbnails (disk-cache setup). */
+    private fun enqueueFirst(task: Runnable) {
+        executor.execute(PrioritizedTask(Long.MAX_VALUE, task))
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    // Keys whose waiters all cancelled before decode started.
+    // Written on the main thread, read on worker threads.
+    private val cancelledKeys: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
 
     private val cache = object : LruCache<String, Bitmap>(cacheSizeKb()) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
@@ -84,13 +121,18 @@ object ThumbnailLoader {
     fun loadLocalFile(file: File, imageView: ImageView) {
         val cacheKey = "cover|" + file.absolutePath + "|" +
             file.lastModified()
+        detachView(imageView, cacheKey)
         imageView.tag = cacheKey
         cache.get(cacheKey)?.let {
             imageView.setImageBitmap(it)
             return
         }
         imageView.setImageDrawable(null)
-        executor.execute {
+        // Live request again (an older queued task for the same
+        // cover may then also decode; harmless duplicate).
+        cancelledKeys.remove(cacheKey)
+        enqueue {
+            if (cancelledKeys.remove(cacheKey)) return@enqueue
             val bitmap = try {
                 val bounds = BitmapFactory.Options().apply {
                     inJustDecodeBounds = true
@@ -127,11 +169,37 @@ object ThumbnailLoader {
         val key = imageView.tag as? String
         imageView.tag = null
         if (key != null) {
-            pending[key]?.remove(imageView)
-            if (pending[key]?.isEmpty() == true) {
-                // Keep the entry: the decode is already running and
-                // will populate the caches for the next bind.
+            val waiters = pending[key]
+            if (waiters != null) {
+                waiters.remove(imageView)
+                if (waiters.isEmpty()) {
+                    // v5.1: nobody wants this bitmap any more; if
+                    // the decode has not started it is skipped
+                    // instead of blocking visible rows. The pending
+                    // entry stays so a quick rebind of the same item
+                    // rejoins (and un-cancels) the same request.
+                    cancelledKeys.add(key)
+                }
+            } else if (key.startsWith("cover|")) {
+                cancelledKeys.add(key)
             }
+        }
+    }
+
+    /**
+     * A holder rebound to a different item without a recycle
+     * callback: leave the old key's waiter list so its decode can
+     * be skipped when nobody else waits for it. Main thread only.
+     */
+    private fun detachView(imageView: ImageView, newKey: String) {
+        val oldKey = imageView.tag as? String ?: return
+        if (oldKey == newKey) return
+        val waiters = pending[oldKey]
+        if (waiters != null) {
+            waiters.remove(imageView)
+            if (waiters.isEmpty()) cancelledKeys.add(oldKey)
+        } else if (oldKey.startsWith("cover|")) {
+            cancelledKeys.add(oldKey)
         }
     }
 
@@ -142,7 +210,7 @@ object ThumbnailLoader {
 
     fun initDiskCache(cacheDir: File) {
         if (diskDir != null) return
-        executor.execute {
+        enqueueFirst {
             try {
                 val dir = File(cacheDir, "thumbs").apply { mkdirs() }
                 // Bound the cache: drop oldest files past ~24MB.
@@ -209,6 +277,7 @@ object ThumbnailLoader {
         imageView: ImageView,
         isImage: Boolean = false
     ) {
+        detachView(imageView, cacheKey)
         imageView.tag = cacheKey
         val cached = cache.get(cacheKey)
         if (cached != null) {
@@ -229,9 +298,12 @@ object ThumbnailLoader {
         val waiters = pending[cacheKey]
         if (waiters != null) {
             waiters.add(imageView)
+            // A live waiter again: do not skip this decode.
+            cancelledKeys.remove(cacheKey)
             return
         }
         pending[cacheKey] = mutableListOf(imageView)
+        cancelledKeys.remove(cacheKey)
 
         // Target size: the view's laid-out size if known, else a sane default
         // for the list thumbnail (112x64dp) / grid cell.
@@ -245,7 +317,42 @@ object ThumbnailLoader {
         val targetH = (if (imageView.height > 0) imageView.height
             else (defaultH * density).toInt()).coerceAtMost(384)
 
-        executor.execute {
+        enqueueDecode(
+            resolver, uri, cacheKey, mediaId, isImage, targetW, targetH
+        )
+    }
+
+    private fun enqueueDecode(
+        resolver: ContentResolver,
+        uri: Uri,
+        cacheKey: String,
+        mediaId: Long,
+        isImage: Boolean,
+        targetW: Int,
+        targetH: Int
+    ) {
+        enqueue {
+            if (cancelledKeys.remove(cacheKey)) {
+                // Every waiter cancelled before decode started.
+                // Decide on the main thread (pending lives there):
+                // a waiter that rejoined in the meantime re-queues
+                // the decode, otherwise the request is dropped
+                // without marking the thumbnail as failed.
+                mainHandler.post {
+                    val waiters = pending[cacheKey]
+                    if (waiters != null &&
+                        waiters.any { it.tag == cacheKey }
+                    ) {
+                        enqueueDecode(
+                            resolver, uri, cacheKey, mediaId,
+                            isImage, targetW, targetH
+                        )
+                    } else {
+                        pending.remove(cacheKey)
+                    }
+                }
+                return@enqueue
+            }
             val bitmap = readDisk(cacheKey, targetW, targetH) ?: try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     resolver.loadThumbnail(uri, Size(targetW, targetH), null)

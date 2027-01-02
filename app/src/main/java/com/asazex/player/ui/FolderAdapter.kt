@@ -25,8 +25,7 @@ class FolderAdapter(
         set(value) {
             if (field != value) {
                 field = value
-                @Suppress("NotifyDataSetChanged")
-                notifyDataSetChanged()
+                if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
             }
         }
 
@@ -39,8 +38,7 @@ class FolderAdapter(
         set(value) {
             if (field != value) {
                 field = value
-                @Suppress("NotifyDataSetChanged")
-                notifyDataSetChanged()
+                if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
             }
         }
 
@@ -52,8 +50,7 @@ class FolderAdapter(
     var coverFiles: Map<String, File> = emptyMap()
         set(value) {
             field = value
-            @Suppress("NotifyDataSetChanged")
-            notifyDataSetChanged()
+            if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
         }
 
     private fun coverFileFor(folder: VideoFolder): File? {
@@ -91,6 +88,17 @@ class FolderAdapter(
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_folder, parent, false)
         return FolderViewHolder(view)
+    }
+
+    override fun onBindViewHolder(
+        holder: FolderViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        // Folder rows show no selection UI; nothing to update.
+        if (!payloads.contains("selection")) {
+            super.onBindViewHolder(holder, position, payloads)
+        }
     }
 
     override fun onBindViewHolder(holder: FolderViewHolder, position: Int) {

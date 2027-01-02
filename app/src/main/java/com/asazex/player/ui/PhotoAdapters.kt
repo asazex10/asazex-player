@@ -31,16 +31,14 @@ class PhotoFolderAdapter(
         set(value) {
             if (field != value) {
                 field = value
-                @Suppress("NotifyDataSetChanged")
-                notifyDataSetChanged()
+                if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
             }
         }
 
     var coverFiles: Map<String, File> = emptyMap()
         set(value) {
             field = value
-            @Suppress("NotifyDataSetChanged")
-            notifyDataSetChanged()
+            if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
         }
 
     init {
@@ -48,6 +46,17 @@ class PhotoFolderAdapter(
     }
 
     override fun getItemId(position: Int): Long = folders[position].bucketId
+
+    override fun onBindViewHolder(
+        holder: Holder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        // Folder rows show no selection UI; nothing to update.
+        if (!payloads.contains(PhotoAdapter.PAYLOAD_SELECTION)) {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
 
     fun submitList(list: List<PhotoFolder>) {
         val old = folders
@@ -174,19 +183,37 @@ class PhotoAdapter(
         return Holder(view)
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) {
-        val photo = photos[position]
-        holder.gifBadge.visibility = if (photo.isGif) View.VISIBLE else View.GONE
+    override fun onBindViewHolder(
+        holder: Holder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.contains(PAYLOAD_SELECTION)) {
+            if (position in photos.indices) {
+                bindSelection(holder, photos[position])
+            }
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
+    private fun bindSelection(holder: Holder, photo: PhotoItem) {
         val selected = "p${photo.id}" in selectedKeys
         holder.itemView.setBackgroundColor(
             if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
         )
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = selected
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val photo = photos[position]
+        holder.gifBadge.visibility = if (photo.isGif) View.VISIBLE else View.GONE
+        bindSelection(holder, photo)
         ThumbnailLoader.loadPhoto(
             holder.itemView.context.contentResolver, photo, holder.thumbnail
         )
-        holder.selectCheck?.visibility =
-            if (selectionMode) View.VISIBLE else View.GONE
-        holder.selectCheck?.isChecked = "p${photo.id}" in selectedKeys
         holder.itemView.setOnClickListener {
             if (selectionMode) {
                 onToggleSelect(photo)
@@ -214,5 +241,10 @@ class PhotoAdapter(
         val gifBadge: TextView = itemView.findViewById(R.id.gifBadge)
         val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
         val selectCheck: CheckBox? = itemView.findViewById(R.id.selectCheck)
+    }
+
+    companion object {
+        // Must match MainActivity.SELECTION_PAYLOAD.
+        const val PAYLOAD_SELECTION = "selection"
     }
 }

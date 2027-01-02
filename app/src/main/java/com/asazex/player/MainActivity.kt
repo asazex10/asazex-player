@@ -5,7 +5,10 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -128,6 +131,58 @@ class MainActivity : AppCompatActivity() {
     private var lastHiddenFolders: Set<String>? = null
     private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val searchRunnable = Runnable { render() }
+
+    // v5.1 smoothness: small render-list cache (max 6 entries). A cached
+    // filtered/sorted list is reused only while its source list is
+    // the identical object and screen/query/sort inputs match, so a
+    // reload (which always installs a fresh source list) or a sort
+    // change can never serve a stale list. renderDataVersion also
+    // bumps whenever sortedAllCache is cleared (watched badges,
+    // sort/view changes, reloads), covering in-place watched stamps.
+    private var renderDataVersion: Int = 0
+    // key -> (source list object, derived list); few entries only.
+    private val renderCache =
+        LinkedHashMap<String, Pair<Any, List<*>>>()
+    // visibleTransferItems is rebuilt only for a new list object.
+    private var transferCacheSource: List<*>? = null
+    // Last chip-accent state applied, so render() does not reload
+    // five chip drawables on every call.
+    private var chipAccentState: String? = null
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> cachedRenderList(
+        source: Any,
+        key: String,
+        compute: () -> List<T>
+    ): List<T> {
+        val cached = renderCache[key]
+        if (cached != null && cached.first === source) {
+            return cached.second as List<T>
+        }
+        val list = compute()
+        renderCache[key] = source to list
+        while (renderCache.size > 6) {
+            renderCache.remove(renderCache.keys.first())
+        }
+        return list
+    }
+
+    private fun <T> updateVisibleTransferItems(
+        list: List<T>,
+        itemOf: (T) -> TransferItem
+    ) {
+        if (transferCacheSource === list) return
+        transferCacheSource = list
+        visibleTransferItems = list.associate { item ->
+            val transfer = itemOf(item)
+            transfer.key to transfer
+        }
+    }
+
+    private fun clearVisibleTransferItems() {
+        transferCacheSource = null
+        visibleTransferItems = emptyMap()
+    }
 
     // v3.8 speed: one settings instance + preloaded resume map, so
     // render()/row binding does no prefs construction or per-row
@@ -352,6 +407,11 @@ class MainActivity : AppCompatActivity() {
         // recycled-view pool so fast flings reuse holders instead of inflating.
         binding.recycler.setHasFixedSize(true)
         binding.recycler.itemAnimator = null
+        // v5.1: keep more recently-bound rows ready so short
+        // back-and-forth scrolls rebind nothing. Selection and
+        // resume refreshes notify the whole range (payload/full),
+        // so cached rows can never show a stale check/NEW label.
+        binding.recycler.setItemViewCacheSize(16)
         binding.recycler.recycledViewPool.setMaxRecycledViews(0, 24)
         binding.recycler.recycledViewPool.setMaxRecycledViews(1, 24)
 
@@ -543,23 +603,17 @@ class MainActivity : AppCompatActivity() {
         // Refresh resume progress bars / recent state after returning from
         // the player, without rebuilding the whole list/layout.
         if (permissionGranted && !loading && allVideos.isNotEmpty()) {
-            if (binding.recycler.adapter === videoAdapter) {
-                // Rebind only the visible rows (resume bars), not the
-                // whole list (v1.9).
-                val lm = binding.recycler.layoutManager
-                val first = when (lm) {
-                    is GridLayoutManager -> lm.findFirstVisibleItemPosition()
-                    is LinearLayoutManager -> lm.findFirstVisibleItemPosition()
-                    else -> 0
-                }
-                val last = when (lm) {
-                    is GridLayoutManager -> lm.findLastVisibleItemPosition()
-                    is LinearLayoutManager -> lm.findLastVisibleItemPosition()
-                    else -> videoAdapter.itemCount - 1
-                }
-                if (first >= 0 && last >= first) {
-                    videoAdapter.notifyItemRangeChanged(first, last - first + 1)
-                }
+            if (binding.recycler.adapter === videoAdapter &&
+                videoAdapter.itemCount > 0
+            ) {
+                // v5.1: whole range, but RecyclerView only rebinds
+                // holders that exist (visible + item-view cache), so
+                // cached rows cannot keep a stale NEW/resume bar
+                // after returning from the player. Far rows have no
+                // holder and bind fresh when scrolled to.
+                videoAdapter.notifyItemRangeChanged(
+                    0, videoAdapter.itemCount
+                )
             }
         }
     }
@@ -570,6 +624,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        searchHandler.removeCallbacks(searchRunnable)
         voiceControl?.destroy()
         voiceControl = null
         executor.shutdown()
@@ -601,14 +656,27 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                 query = s?.toString().orEmpty()
-                // Debounce: re-filter once typing pauses, not per keystroke.
                 searchHandler.removeCallbacks(searchRunnable)
-                searchHandler.postDelayed(searchRunnable, 150L)
+                if (query.isBlank()) {
+                    // Clearing restores the full list at once.
+                    render()
+                } else {
+                    // Debounce: re-filter once typing pauses (150ms),
+                    // not on every keystroke.
+                    searchHandler.postDelayed(searchRunnable, 150L)
+                }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
         binding.searchInput.setOnEditorActionListener { _, actionId, _ ->
-            actionId == EditorInfo.IME_ACTION_SEARCH
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                // Submit applies the search now, not after debounce.
+                searchHandler.removeCallbacks(searchRunnable)
+                render()
+                true
+            } else {
+                false
+            }
         }
         binding.toggleLayoutButton.setOnClickListener { showViewSortDialog() }
         // v3.1: profile icon opens Profile; long-press keeps the old
@@ -703,7 +771,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSearch() {
+        searchHandler.removeCallbacks(searchRunnable)
         binding.searchBar.visibility = View.GONE
+        // Clearing fires the watcher, which renders immediately
+        // for a blank query; query is already blank by then.
         binding.searchInput.text?.clear()
         query = ""
         render()
@@ -800,6 +871,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun updateChipAccents() {
         if (!::binding.isInitialized) return
+        // v5.1: render() calls this every time; reloading five
+        // chip backgrounds each call is wasted main-thread work.
+        // Accent or screen change is the only input that matters.
+        val state = appSettings.accent.accentHex + "|" + screen
+        if (state == chipAccentState) return
+        chipAccentState = state
         val chips = listOf(
             binding.chipMusic, binding.chipPrivacy, binding.chipShare,
             binding.chipVideos, binding.chipPhotos
@@ -822,7 +899,18 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         chips.forEach { chip ->
             if (chip === active) {
-                chip.background = PersonalizeUi.chipBackground(this, density)
+                // Same accent colour/shape as PersonalizeUi, plus a
+                // subtle pressed ripple like the default chips.
+                val mask = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 20f * density
+                    setColor(Color.WHITE)
+                }
+                chip.background = RippleDrawable(
+                    ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+                    PersonalizeUi.chipBackground(this, density),
+                    mask
+                )
             } else {
                 chip.setBackgroundResource(R.drawable.bg_home_chip)
             }
@@ -1184,6 +1272,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * v5.1: selection visuals only. Whole-range payload notify:
+     * RecyclerView rebinds only holders that exist (visible +
+     * item-view cache) and adapters handle the payload by updating
+     * check/title/background/new-label without reloading the
+     * thumbnail, so toggling one item no longer rebinds every row.
+     * Off-screen rows bind fresh with current selection on scroll.
+     */
+    private fun notifySelectionChanged() {
+        val adapter = binding.recycler.adapter ?: return
+        if (adapter.itemCount > 0) {
+            adapter.notifyItemRangeChanged(
+                0, adapter.itemCount, SELECTION_PAYLOAD
+            )
+        }
+    }
+
     private fun exitSelection() {
         selectionMode = false
         selectedKeys = emptySet()
@@ -1191,7 +1296,7 @@ class MainActivity : AppCompatActivity() {
             transferController.hideSelection()
         }
         syncAdapterSelection()
-        binding.recycler.adapter?.notifyDataSetChanged()
+        notifySelectionChanged()
     }
 
     private fun syncAdapterSelection() {
@@ -1205,7 +1310,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncSelectionUi() {
         syncAdapterSelection()
-        binding.recycler.adapter?.notifyDataSetChanged()
+        notifySelectionChanged()
         if (selectionMode) {
             transferController.showSelection(
                 count = selectedKeys.size,
@@ -1239,7 +1344,7 @@ class MainActivity : AppCompatActivity() {
         selectionMode = false
         selectedKeys = emptySet()
         syncAdapterSelection()
-        binding.recycler.adapter?.notifyDataSetChanged()
+        notifySelectionChanged()
         transferController.startCopyCut(mode, items)
     }
 
@@ -2463,12 +2568,30 @@ class MainActivity : AppCompatActivity() {
     private fun setRecycler(key: String, grid: Boolean, adapter: RecyclerView.Adapter<*>) {
         if (recyclerKey == key && binding.recycler.adapter === adapter) return
         recyclerKey = key
-        binding.recycler.layoutManager =
-            if (grid) GridLayoutManager(this, 3) else LinearLayoutManager(this)
+        // v5.1: prefetch a few rows/cells past the first screen so
+        // the first fling binds from ready holders and thumbnails
+        // start loading before they scroll into view.
+        val layoutManager: LinearLayoutManager = if (grid) {
+            GridLayoutManager(this, 3).apply {
+                initialPrefetchItemCount = 12
+            }
+        } else {
+            LinearLayoutManager(this).apply {
+                initialPrefetchItemCount = 8
+            }
+        }
+        layoutManager.isItemPrefetchEnabled = true
+        binding.recycler.layoutManager = layoutManager
         binding.recycler.adapter = adapter
     }
 
     private var sortedAllCache: List<VideoItem>? = null
+        set(value) {
+            field = value
+            // Every existing "data/sort changed" site clears this
+            // cache; reuse that signal to invalidate render lists.
+            if (value == null) renderDataVersion++
+        }
     private var sortedAllCacheKey: String? = null
 
     private fun sortedAll(): List<VideoItem> {
@@ -2570,7 +2693,12 @@ class MainActivity : AppCompatActivity() {
     // ----- Rendering -----
 
     private fun render() {
-        binding.toggleLayoutButton.setImageResource(R.drawable.ic_view_toggle)
+        // Any render already applies the latest query, so a pending
+        // debounced search render would only repeat this work. This
+        // also cancels it on screen change (every screen change
+        // renders). The toggle icon never changes; the layout src
+        // already sets it, so it is not reloaded per render.
+        searchHandler.removeCallbacks(searchRunnable)
         // Files view mode makes All Videos the home screen (chips stay).
         val isHome = screen == Screen.FOLDERS ||
             (screen == Screen.ALL_VIDEOS &&
@@ -2610,9 +2738,20 @@ class MainActivity : AppCompatActivity() {
 
         when (screen) {
             Screen.FOLDERS -> {
-                visibleTransferItems = emptyMap()
-                val list = folders().filter {
-                    query.isBlank() || it.name.contains(query, ignoreCase = true)
+                clearVisibleTransferItems()
+                val source = folders()
+                val list = if (query.isBlank()) {
+                    // Cached folder list itself: submitList sees the
+                    // same object and skips diffing entirely.
+                    source
+                } else {
+                    cachedRenderList(
+                        source, "folders|$query|$renderDataVersion"
+                    ) {
+                        source.filter {
+                            it.name.contains(query, ignoreCase = true)
+                        }
+                    }
                 }
                 setRecycler("folders", false, folderAdapter)
                 folderAdapter.submitList(list)
@@ -2628,15 +2767,19 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             Screen.MUSIC -> {
-                val list = sortedAudio(
-                    if (query.isBlank()) allAudio
-                    else allAudio.filter {
-                        it.title.contains(query, ignoreCase = true) ||
-                            it.artist.contains(query, ignoreCase = true)
-                    }
-                )
-                visibleTransferItems =
-                    list.associate { "a${it.id}" to audioTransferItem(it) }
+                val list = cachedRenderList(
+                    allAudio,
+                    "music|$query|$sortField|$sortAscending"
+                ) {
+                    sortedAudio(
+                        if (query.isBlank()) allAudio
+                        else allAudio.filter {
+                            it.title.contains(query, ignoreCase = true) ||
+                                it.artist.contains(query, ignoreCase = true)
+                        }
+                    )
+                }
+                updateVisibleTransferItems(list) { audioTransferItem(it) }
                 setRecycler("music", false, audioAdapter)
                 audioAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -2651,13 +2794,21 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             Screen.PHOTOS -> {
-                visibleTransferItems = emptyMap()
+                clearVisibleTransferItems()
                 // Photo folders only (All Photos first); search filters
                 // folder names, and matching photo names open via All Photos.
-                val list = photoFolders().filter { folder ->
-                    query.isBlank() ||
-                        folder.name.contains(query, ignoreCase = true) ||
-                        folder.photos.any { it.title.contains(query, ignoreCase = true) }
+                val source = photoFolders()
+                val list = if (query.isBlank()) {
+                    source
+                } else {
+                    cachedRenderList(source, "photo-folders|$query") {
+                        source.filter { folder ->
+                            folder.name.contains(query, ignoreCase = true) ||
+                                folder.photos.any {
+                                    it.title.contains(query, ignoreCase = true)
+                                }
+                        }
+                    }
                 }
                 setRecycler("photo-folders", false, photoFolderAdapter)
                 photoFolderAdapter.submitList(list)
@@ -2676,9 +2827,10 @@ class MainActivity : AppCompatActivity() {
             Screen.PHOTO_FOLDER, Screen.ALL_PHOTOS -> {
                 val base = selectedPhotoFolder?.photos ?: emptyList()
                 val list = if (query.isBlank()) base
-                else base.filter { it.title.contains(query, ignoreCase = true) }
-                visibleTransferItems =
-                    list.associate { "p${it.id}" to photoTransferItem(it) }
+                else cachedRenderList(base, "photos|$query") {
+                    base.filter { it.title.contains(query, ignoreCase = true) }
+                }
+                updateVisibleTransferItems(list) { photoTransferItem(it) }
                 setRecycler("photos-grid", true, photoAdapter)
                 photoAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -2694,27 +2846,42 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             else -> {
+                val recentIds = if (screen == Screen.RECENT) {
+                    playbackStore.getRecentIds()
+                } else {
+                    emptyList()
+                }
                 val base: List<VideoItem> = when (screen) {
                     Screen.FOLDER_VIDEOS -> selectedFolder?.videos ?: emptyList()
-                    Screen.RECENT -> {
+                    Screen.RECENT -> cachedRenderList(
+                        allVideos,
+                        "recent-base|${recentIds.joinToString(",")}" +
+                            "|$renderDataVersion"
+                    ) {
                         val byId = allVideos.associateBy { it.id }
-                        playbackStore.getRecentIds().mapNotNull { byId[it] }
+                        recentIds.mapNotNull { byId[it] }
                     }
                     else -> allVideos
                 }
                 val list = when {
-                    screen == Screen.RECENT -> filtered(base)
+                    screen == Screen.RECENT && query.isBlank() -> base
+                    screen == Screen.RECENT -> cachedRenderList(
+                        base, "recent|$query|$renderDataVersion"
+                    ) { filtered(base) }
                     // All Videos with no search: reuse cached sort (v1.9)
                     screen == Screen.ALL_VIDEOS && query.isBlank() -> sortedAll()
                     screen == Screen.FOLDER_VIDEOS && query.isBlank() -> base
-                    else -> sorted(filtered(base))
+                    else -> cachedRenderList(
+                        base,
+                        "videos|$screen|$query|$sortField" +
+                            "|$sortAscending|$renderDataVersion"
+                    ) { sorted(filtered(base)) }
                 }
                 if (videoAdapter.gridMode != gridMode) {
                     videoAdapter.gridMode = gridMode
                     recyclerKey = ""
                 }
-                visibleTransferItems =
-                    list.associate { "v${it.id}" to videoTransferItem(it) }
+                updateVisibleTransferItems(list) { videoTransferItem(it) }
                 setRecycler("videos-$gridMode", gridMode, videoAdapter)
                 videoAdapter.submitList(list)
                 if (list.isEmpty()) {
@@ -2815,6 +2982,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        // Must match PAYLOAD_SELECTION in the home adapters.
+        private const val SELECTION_PAYLOAD = "selection"
         private const val PREFS_UI = "ui"
         private const val KEY_GRID = "grid_mode"
         private const val KEY_SORT = "sort"

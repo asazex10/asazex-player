@@ -261,5 +261,7 @@
         app:maxImageSize="26dp"
         app:shapeAppearanceOverlay="@style/ShapeAppearanceOverlay.NSPlayer.Circle"
         app:fabSize="normal"
+        app:elevation="6dp"
+        app:pressedTranslationZ="2dp"
         app:tint="@color/white" />
 </FrameLayout>

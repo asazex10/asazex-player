@@ -1,15 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Small round seek thumb (v1.9) with a soft shadow. -->
+<!-- v5.1 seek thumb: a touch bigger (16dp) with a clean white ring
+     around the accent centre and a soft shadow. Touch height of the
+     seek bar itself stays 48dp. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:left="1dp" android:top="2dp">
         <shape android:shape="oval">
-            <size android:width="14dp" android:height="14dp" />
+            <size android:width="16dp" android:height="16dp" />
             <solid android:color="#55000000" />
         </shape>
     </item>
     <item>
         <shape android:shape="oval">
-            <size android:width="14dp" android:height="14dp" />
+            <size android:width="16dp" android:height="16dp" />
+            <solid android:color="#FFFFFFFF" />
+        </shape>
+    </item>
+    <item android:left="3dp" android:top="3dp">
+        <shape android:shape="oval">
+            <size android:width="10dp" android:height="10dp" />
             <solid android:color="@color/accent_blue" />
         </shape>
     </item>

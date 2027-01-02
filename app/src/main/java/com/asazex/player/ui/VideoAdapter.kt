@@ -43,8 +43,10 @@ class VideoAdapter(
         set(value) {
             if (field != value) {
                 field = value
-                @Suppress("NotifyDataSetChanged")
-                notifyDataSetChanged()
+                // Whole range: only existing holders rebind.
+                if (itemCount > 0) {
+                    notifyItemRangeChanged(0, itemCount)
+                }
             }
         }
     private var videos: List<VideoItem> = emptyList()
@@ -87,10 +89,23 @@ class VideoAdapter(
         return VideoViewHolder(view)
     }
 
-    override fun onBindViewHolder(holder: VideoViewHolder, position: Int) {
-        val video = videos[position]
-        val context = holder.itemView.context
-        holder.title.text = video.title
+    override fun onBindViewHolder(
+        holder: VideoViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.contains(PAYLOAD_SELECTION)) {
+            // Selection toggle: check/title/background/NEW only,
+            // thumbnail and text are not reloaded (v5.1).
+            if (position in videos.indices) {
+                bindSelection(holder, videos[position])
+            }
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
+    private fun bindSelection(holder: VideoViewHolder, video: VideoItem) {
         // v3.9 selection: blue-grey row, cyan title, check on thumb.
         val selected = "v${video.id}" in selectedKeys
         holder.title.setTextColor(
@@ -103,14 +118,24 @@ class VideoAdapter(
         holder.itemView.setBackgroundColor(
             if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
         )
-        holder.duration.text = video.durationText
-        holder.duration.visibility = if (showDuration) View.VISIBLE else View.GONE
         holder.newLabel.visibility =
             if (showNewLabel && video.isNew && !selectionMode) {
                 View.VISIBLE
             } else {
                 View.GONE
             }
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = selected
+    }
+
+    override fun onBindViewHolder(holder: VideoViewHolder, position: Int) {
+        val video = videos[position]
+        val context = holder.itemView.context
+        holder.title.text = video.title
+        bindSelection(holder, video)
+        holder.duration.text = video.durationText
+        holder.duration.visibility = if (showDuration) View.VISIBLE else View.GONE
         // v4.7: NEW label + resume bar follow the accent; the
         // default blue keeps pink NEW and the blue bar as before.
         val accentTint = if (accent.isDefault) {
@@ -135,9 +160,6 @@ class VideoAdapter(
             holder.resumeProgress.visibility = View.GONE
         }
         ThumbnailLoader.load(context.contentResolver, video, holder.thumbnail)
-        holder.selectCheck?.visibility =
-            if (selectionMode) View.VISIBLE else View.GONE
-        holder.selectCheck?.isChecked = "v${video.id}" in selectedKeys
         holder.itemView.setOnClickListener {
             if (selectionMode) {
                 onToggleSelect(video)
@@ -175,5 +197,7 @@ class VideoAdapter(
     companion object {
         private const val VIEW_GRID = 0
         private const val VIEW_LIST = 1
+        // Must match MainActivity.SELECTION_PAYLOAD.
+        const val PAYLOAD_SELECTION = "selection"
     }
 }

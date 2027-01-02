@@ -59,6 +59,9 @@ class AudioPlayerActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private val scrub = MediaControls.ScrubSeekController()
+    // v5.1: same seek-resume watchdog as the video player.
+    private var seekWatchdogs: List<Runnable> = emptyList()
+    private val seekResumeIntent = MediaControls.SeekResumeIntent()
 
     private lateinit var artView: ImageView
     private lateinit var artPlaceholder: ImageView
@@ -77,13 +80,14 @@ class AudioPlayerActivity : AppCompatActivity() {
     private val tick = object : Runnable {
         override fun run() {
             updateProgress()
-            handler.postDelayed(this, 500L)
+            // v5.1: smoother seek-bar motion (updates are change-only).
+            handler.postDelayed(this, 250L)
         }
     }
 
     private val sleepRunnable = Runnable {
         sleepEndAt = 0L
-        player?.pause()
+        pauseManually()
         updateSleepLabel()
         Toast.makeText(
             this, "ঘুমের টাইমার: গান থামানো হয়েছে", Toast.LENGTH_LONG
@@ -91,28 +95,25 @@ class AudioPlayerActivity : AppCompatActivity() {
     }
 
     private val mediaController = object : PlaybackHub.Controller {
-        override fun play() { player?.play() }
-        override fun pause() { player?.pause() }
+        override fun play() { playManually() }
+        override fun pause() { pauseManually() }
         override fun togglePlayPause() {
-            player?.let { if (it.isPlaying) it.pause() else it.play() }
+            player?.let { if (it.isPlaying) pauseManually() else playManually() }
         }
         override fun next() = playNext(manual = true)
         override fun previous() = playPrevious()
         override fun seekTo(positionMs: Long) {
             val p = player ?: return
-            p.seekTo(MediaControls.clampSeekTarget(positionMs, p.duration))
+            // End-clamped; paused stays paused, playing keeps playing.
+            seekAndRestore(positionMs, p.playWhenReady)
         }
         override fun seekBy(deltaMs: Long) {
             val p = player ?: return
-            p.seekTo(
-                MediaControls.clampSeekTarget(
-                    p.currentPosition + deltaMs, p.duration
-                )
-            )
+            seekAndRestore(p.currentPosition + deltaMs, p.playWhenReady)
         }
         override fun close() {
             closed = true
-            player?.pause()
+            pauseManually()
             PlaybackService.stop(this@AudioPlayerActivity)
             finish()
         }
@@ -154,7 +155,9 @@ class AudioPlayerActivity : AppCompatActivity() {
             val p = player ?: return
             if (index in uris.indices) {
                 p.seekTo(index, 0L)
+                p.playWhenReady = true
                 p.play()
+                armSeekWatchdog(0L, seekResumeIntent.arm(0L))
             }
         }
     }
@@ -224,6 +227,7 @@ class AudioPlayerActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) cancelSeekWatchdog()
                 updatePlayPause()
                 if (isPlaying) {
                     requestNotificationPermission()
@@ -234,6 +238,7 @@ class AudioPlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) cancelSeekWatchdog()
                 if (state == Player.STATE_ENDED) {
                     // Repeat-off at the last track: ExoPlayer already
                     // stopped; reflect it in the UI.
@@ -250,10 +255,7 @@ class AudioPlayerActivity : AppCompatActivity() {
         }
         playPauseButton.setOnClickListener {
             val p = player ?: return@setOnClickListener
-            if (p.isPlaying) p.pause() else {
-                if (p.playbackState == Player.STATE_ENDED) p.seekTo(0)
-                p.play()
-            }
+            if (p.isPlaying) pauseManually() else playManually()
         }
         findViewById<ImageButton>(R.id.audioNext).setOnClickListener {
             playNext(manual = true)
@@ -297,13 +299,20 @@ class AudioPlayerActivity : AppCompatActivity() {
 
                 override fun onStopTrackingTouch(bar: SeekBar) {
                     val p = player ?: return
+                    // v5.1: target is end-clamped (dragging to the very
+                    // end cannot land in STATE_ENDED); unknown duration
+                    // still restores the play state; paused stays paused.
                     val command = scrub.onReleaseCommand(
                         bar.progress, p.duration, p.currentPosition
                     ) ?: return
-                    if (scrub.seekNeeded(command, p.currentPosition)) {
-                        p.seekTo(command.targetMs)
+                    if (scrub.seekNeeded(command, p.currentPosition) ||
+                        p.playbackState == Player.STATE_ENDED
+                    ) {
+                        seekAndRestore(command.targetMs, command.resumePlaying)
+                    } else if (command.resumePlaying) {
+                        p.playWhenReady = true
+                        p.play()
                     }
-                    if (command.resumePlaying) p.play()
                 }
             }
         )
@@ -317,6 +326,95 @@ class AudioPlayerActivity : AppCompatActivity() {
         updateToggleUi()
         updatePlayPause()
         handler.post(tick)
+    }
+
+    /**
+     * v5.1 seek + restore, same rule as the video player: end-clamped
+     * target, was playing -> play again with the two-stage watchdog,
+     * was paused -> frame moves and stays paused.
+     */
+    private fun seekAndRestore(targetMs: Long, resumePlaying: Boolean) {
+        val p = player ?: return
+        val safeTarget = MediaControls.clampUserSeekTarget(targetMs, p.duration)
+        p.seekTo(safeTarget)
+        if (resumePlaying) {
+            val token = seekResumeIntent.arm(safeTarget)
+            p.playWhenReady = true
+            p.play()
+            armSeekWatchdog(safeTarget, token)
+        } else {
+            cancelSeekWatchdog()
+        }
+        updatePlayPause()
+    }
+
+    /** From STATE_ENDED play() alone does nothing: restart at 0. */
+    private fun playManually() {
+        val p = player ?: return
+        if (p.playbackState == Player.STATE_ENDED) {
+            seekAndRestore(0L, resumePlaying = true)
+        } else {
+            p.playWhenReady = true
+            p.play()
+        }
+        updatePlayPause()
+    }
+
+    /** Manual pause: the seek watchdog must never fight it. */
+    private fun pauseManually() {
+        cancelSeekWatchdog()
+        player?.pause()
+        updatePlayPause()
+    }
+
+    private fun armSeekWatchdog(targetMs: Long, token: Int) {
+        seekWatchdogs.forEach { handler.removeCallbacks(it) }
+        val stages = listOf(
+            1 to MediaControls.SEEK_WATCHDOG_STAGE1_MS,
+            2 to MediaControls.SEEK_WATCHDOG_STAGE2_MS
+        )
+        seekWatchdogs = stages.map { (stage, delayMs) ->
+            val runnable = Runnable {
+                val p = player ?: return@Runnable
+                when (
+                    MediaControls.watchdogAction(
+                        stage = stage,
+                        playbackState = p.playbackState,
+                        playWhenReady = p.playWhenReady,
+                        intentCurrent = seekResumeIntent.isCurrent(token),
+                        isPlaying = p.isPlaying
+                    )
+                ) {
+                    MediaControls.WatchdogAction.NONE -> Unit
+                    MediaControls.WatchdogAction.REASSERT_PLAY -> {
+                        p.playWhenReady = true
+                        p.play()
+                    }
+                    MediaControls.WatchdogAction.RESEEK_PREPARE_PLAY,
+                    MediaControls.WatchdogAction.RECOVER_FROM_ENDED -> {
+                        p.seekTo(
+                            MediaControls.clampUserSeekTarget(
+                                targetMs, p.duration
+                            )
+                        )
+                        p.prepare()
+                        p.playWhenReady = true
+                        p.play()
+                    }
+                }
+                if (stage >= 2 && seekResumeIntent.isCurrent(token)) {
+                    seekResumeIntent.clear()
+                }
+            }
+            handler.postDelayed(runnable, delayMs)
+            runnable
+        }
+    }
+
+    private fun cancelSeekWatchdog() {
+        seekWatchdogs.forEach { handler.removeCallbacks(it) }
+        seekWatchdogs = emptyList()
+        seekResumeIntent.clear()
     }
 
     private fun exoRepeatMode(): Int = when (repeatMode) {
@@ -354,17 +452,20 @@ class AudioPlayerActivity : AppCompatActivity() {
         )
         if (next < 0) return
         if (next == p.currentMediaItemIndex && uris.size == 1) {
-            p.seekTo(0)
-        } else {
-            p.seekTo(next, 0L)
+            seekAndRestore(0L, resumePlaying = true)
+            return
         }
+        p.seekTo(next, 0L)
+        p.playWhenReady = true
         p.play()
+        armSeekWatchdog(0L, seekResumeIntent.arm(0L))
     }
 
     private fun playPrevious() {
         val p = player ?: return
         if (p.currentPosition > 3_000L) {
-            p.seekTo(0)
+            // Restart this track, keeping the play/pause state.
+            seekAndRestore(0L, p.playWhenReady)
             return
         }
         val prev = AudioLogic.previousIndex(
@@ -373,7 +474,9 @@ class AudioPlayerActivity : AppCompatActivity() {
         )
         if (prev < 0) return
         p.seekTo(prev, 0L)
+        p.playWhenReady = true
         p.play()
+        armSeekWatchdog(0L, seekResumeIntent.arm(0L))
     }
 
     private fun updateTrackUi() {
@@ -446,15 +549,27 @@ class AudioPlayerActivity : AppCompatActivity() {
         val p = player ?: return
         if (!scrub.isScrubbing) {
             val duration = p.duration
-            seekBar.progress = if (duration > 0) {
+            val progress = if (duration > 0) {
                 (p.currentPosition * 1000 / duration).toInt()
             } else {
                 0
             }
-            currentView.text = FormatUtils.duration(p.currentPosition)
-            totalView.text = FormatUtils.duration(
+            if (seekBar.progress != progress) seekBar.progress = progress
+            if (duration > 0) {
+                val buffered = (p.bufferedPosition * 1000 / duration)
+                    .toInt().coerceIn(0, 1000)
+                if (seekBar.secondaryProgress != buffered) {
+                    seekBar.secondaryProgress = buffered
+                }
+            }
+            val currentText = FormatUtils.duration(p.currentPosition)
+            if (currentView.text != currentText) {
+                currentView.text = currentText
+            }
+            val totalText = FormatUtils.duration(
                 if (duration > 0) duration else 0L
             )
+            if (totalView.text != totalText) totalView.text = totalText
         }
         if (sleepEndAt > 0) updateSleepLabel()
     }
@@ -546,6 +661,7 @@ class AudioPlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         handler.removeCallbacks(tick)
         handler.removeCallbacks(sleepRunnable)
+        cancelSeekWatchdog()
         executor.shutdown()
         if (PlaybackHub.controller === mediaController) {
             PlaybackHub.controller = null

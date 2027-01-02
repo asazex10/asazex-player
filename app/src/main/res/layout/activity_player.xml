@@ -62,7 +62,7 @@
                 android:id="@+id/backButton"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/bg_player_button_ripple"
                 android:contentDescription="@string/back"
                 android:padding="12dp"
                 android:src="@drawable/ic_arrow_back" />
@@ -86,7 +86,7 @@
                 android:id="@+id/hwLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/bg_player_button_ripple"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
@@ -103,7 +103,7 @@
                 android:id="@+id/moreButton"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@drawable/bg_player_button_ripple"
                 android:contentDescription="@string/settings"
                 android:padding="12dp"
                 android:src="@drawable/ic_more_vert" />
@@ -113,6 +113,9 @@
             android:id="@+id/toolScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:fadingEdge="horizontal"
+            android:overScrollMode="never"
+            android:requiresFadingEdge="horizontal"
             android:scrollbars="none">
 
             <LinearLayout
@@ -199,7 +202,7 @@
                     android:id="@+id/lockButton"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_button_ripple"
                     android:contentDescription="@string/tool_lock"
                     android:padding="12dp"
                     android:src="@drawable/ic_lock" />
@@ -213,7 +216,7 @@
                     android:id="@+id/prevButton"
                     android:layout_width="52dp"
                     android:layout_height="52dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_button_ripple"
                     android:contentDescription="@string/tool_previous"
                     android:padding="11dp"
                     android:src="@drawable/ic_prev" />
@@ -222,7 +225,7 @@
                     android:id="@+id/playPauseButton"
                     android:layout_width="64dp"
                     android:layout_height="64dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_play_ripple"
                     android:contentDescription="@string/tool_play_pause"
                     android:padding="16dp"
                     android:src="@drawable/ic_pause" />
@@ -231,7 +234,7 @@
                     android:id="@+id/nextButton"
                     android:layout_width="52dp"
                     android:layout_height="52dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_button_ripple"
                     android:contentDescription="@string/tool_next"
                     android:padding="11dp"
                     android:src="@drawable/ic_next" />
@@ -245,7 +248,7 @@
                     android:id="@+id/resizeButton"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_button_ripple"
                     android:contentDescription="@string/tool_resize"
                     android:padding="12dp"
                     android:src="@drawable/ic_p31_resize" />
@@ -254,7 +257,7 @@
                     android:id="@+id/pipButton"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/bg_player_button_ripple"
                     android:contentDescription="@string/pip"
                     android:padding="12dp"
                     android:src="@drawable/ic_pip" />
@@ -406,7 +409,7 @@
             android:id="@+id/resumeClose"
             android:layout_width="36dp"
             android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
             android:contentDescription="@string/close"
             android:padding="9dp"
             android:src="@drawable/ic_close" />

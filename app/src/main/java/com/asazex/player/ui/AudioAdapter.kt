@@ -57,9 +57,21 @@ class AudioAdapter(
         return AudioViewHolder(view)
     }
 
-    override fun onBindViewHolder(holder: AudioViewHolder, position: Int) {
-        val item = audio[position]
-        holder.title.text = item.title
+    override fun onBindViewHolder(
+        holder: AudioViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.contains(PAYLOAD_SELECTION)) {
+            if (position in audio.indices) {
+                bindSelection(holder, audio[position])
+            }
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
+    private fun bindSelection(holder: AudioViewHolder, item: AudioItem) {
         val selected = "a${item.id}" in selectedKeys
         holder.title.setTextColor(
             Color.parseColor(if (selected) "#4FC3F7" else "#F5F8FB")
@@ -67,6 +79,15 @@ class AudioAdapter(
         holder.itemView.setBackgroundColor(
             if (selected) Color.parseColor("#2A3F55") else Color.TRANSPARENT
         )
+        holder.selectCheck?.visibility =
+            if (selectionMode) View.VISIBLE else View.GONE
+        holder.selectCheck?.isChecked = selected
+    }
+
+    override fun onBindViewHolder(holder: AudioViewHolder, position: Int) {
+        val item = audio[position]
+        holder.title.text = item.title
+        bindSelection(holder, item)
         holder.subtitle.text = item.artist
         holder.subtitle.visibility =
             if (item.artist.isBlank() || item.artist == "<unknown>") View.GONE else View.VISIBLE
@@ -74,9 +95,6 @@ class AudioAdapter(
         ThumbnailLoader.loadAudio(
             holder.itemView.context.contentResolver, item.uri, item.id, holder.thumbnail
         )
-        holder.selectCheck?.visibility =
-            if (selectionMode) View.VISIBLE else View.GONE
-        holder.selectCheck?.isChecked = "a${item.id}" in selectedKeys
         holder.itemView.setOnClickListener {
             if (selectionMode) {
                 onToggleSelect(item)
@@ -98,5 +116,10 @@ class AudioAdapter(
         val duration: TextView = itemView.findViewById(R.id.duration)
         val menuButton: ImageButton? = itemView.findViewById(R.id.menuButton)
         val selectCheck: CheckBox? = itemView.findViewById(R.id.selectCheck)
+    }
+
+    companion object {
+        // Must match MainActivity.SELECTION_PAYLOAD.
+        const val PAYLOAD_SELECTION = "selection"
     }
 }

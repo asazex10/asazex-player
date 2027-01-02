@@ -172,10 +172,15 @@ class PlayerActivity : AppCompatActivity() {
     // the allowed videos are in the queue and More/PiP are blocked.
     private var kidsMode = false
     private var scrubbing = false
-    // v3.5 seek watchdog: if a seek leaves the player buffering with
-    // playWhenReady set for too long, nudge it once (prepare + play)
+    // v3.5/v5.1 seek watchdog: if a seek leaves the player buffering,
+    // idle or ended with play requested, escalate in two stages
+    // (re-assert play at ~1.2s, re-seek + prepare + play at ~3s)
     // instead of sitting stopped forever, as reported on the phone.
-    private var seekWatchdog: Runnable? = null
+    // The resume intent token makes sure a manual pause or a newer
+    // seek cancels it, so it never fights the user.
+    private var seekWatchdogs: List<Runnable> = emptyList()
+    private val seekResumeIntent = MediaControls.SeekResumeIntent()
+    private var lastAbSeekAtMs = 0L
     private val scrubController = MediaControls.ScrubSeekController()
     private var closedFromNotification = false
     private var notificationArtwork: Bitmap? = null
@@ -300,9 +305,12 @@ class PlayerActivity : AppCompatActivity() {
     }
     private val progressRunnable = object : Runnable {
         override fun run() {
+            // v5.1: smoother seek-bar motion while controls are on
+            // screen (250ms), no extra churn while they are hidden.
+            val intervalMs = if (controlsVisible || scrubbing) 250L else 500L
             updateProgress()
-            trackWatched()
-            handler.postDelayed(this, 500L)
+            trackWatched(intervalMs)
+            handler.postDelayed(this, intervalMs)
         }
     }
 
@@ -312,7 +320,7 @@ class PlayerActivity : AppCompatActivity() {
     private var watchedPlayedMs: Long = 0L
     private var watchedMarked: Boolean = false
 
-    private fun trackWatched() {
+    private fun trackWatched(intervalMs: Long = 500L) {
         val p = player ?: return
         if (isAudio || isStream) return // v3.6: direct vault files count too
         val index = p.currentMediaItemIndex
@@ -327,7 +335,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         if (watchedMarked) return
-        if (p.isPlaying) watchedPlayedMs += 500L
+        if (p.isPlaying) watchedPlayedMs += intervalMs
         val finished = p.playbackState == Player.STATE_ENDED
         if (UnseenLogic.shouldMarkWatched(watchedPlayedMs, finished)) {
             val id = videoIds.getOrNull(index)
@@ -356,7 +364,7 @@ class PlayerActivity : AppCompatActivity() {
     private val hideRunnable = Runnable { setControlsVisible(false) }
     private val sleepRunnable = Runnable {
         sleepEndAt = 0L
-        player?.pause()
+        pauseManually()
         refreshToolStates()
         Toast.makeText(this, "Sleep timer: playback paused", Toast.LENGTH_LONG).show()
     }
@@ -447,7 +455,7 @@ class PlayerActivity : AppCompatActivity() {
         resumeToast = findViewById(R.id.resumeToast)
         findViewById<View>(R.id.resumeClose).setOnClickListener { hideResumeToast() }
         findViewById<View>(R.id.resumeStartOver).setOnClickListener {
-            player?.seekTo(0)
+            seekAndRestore(0L, player?.playWhenReady == true)
             hideResumeToast()
         }
         binding.hwLabel.text = decoderLabel()
@@ -556,12 +564,20 @@ class PlayerActivity : AppCompatActivity() {
         player = exoPlayer
         // v2.0: EXACT seeking made small drags stall for seconds on
         // sparse-keyframe files (decoder decode-and-discard). Land on
-        // the closest keyframe within the tolerance window instead;
-        // playback may resume up to SEEK_TOLERANCE_MS from the exact
-        // dragged point. See MediaControls.
+        // the closest keyframe within the tolerance window instead.
+        // v5.1: the before-side is wider (8s) because sparse-GOP files
+        // often have no keyframe within 4s before the target, which
+        // forced the exact-seek freeze; landing a few seconds early
+        // plays into the dragged point, while the after-side stays 4s
+        // so content is not skipped. Playback may therefore resume up
+        // to 8s before / 4s after the exact dragged point.
+        // Constant-bitrate seeking is deliberately NOT enabled: it only
+        // helps formats without a seek map (some MP3/ADTS) and can
+        // mis-seek VBR files; the video containers here carry seek
+        // maps, so it would add risk without helping resume.
         exoPlayer.setSeekParameters(
             SeekParameters(
-                MediaControls.SEEK_TOLERANCE_MS * 1000,
+                MediaControls.SEEK_TOLERANCE_BEFORE_MS * 1000,
                 MediaControls.SEEK_TOLERANCE_MS * 1000
             )
         )
@@ -664,6 +680,8 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Playback recovered after a seek: watchdog stands down.
+                if (isPlaying) cancelSeekWatchdog()
                 updatePlayPauseIcon()
                 refreshMediaControls()
                 if (isPlaying) scheduleHide() else handler.removeCallbacks(hideRunnable)
@@ -830,18 +848,40 @@ class PlayerActivity : AppCompatActivity() {
         controlsVisible = visible
         val overlay = binding.controlsOverlay
         overlay.animate().cancel()
+        binding.topBar.animate().cancel()
+        binding.toolScroll.animate().cancel()
+        binding.bottomBar.animate().cancel()
         if (visible && !locked && !inPip) {
             if (overlay.visibility != View.VISIBLE) {
+                // v5.1 polish, same layout/positions: fade in while the
+                // top bar + tool row settle down and the bottom bar
+                // settles up a few dp. Buttons are clickable from the
+                // first frame, so the animation never eats a tap.
                 overlay.alpha = 0f
                 overlay.visibility = View.VISIBLE
+                binding.topBar.translationY = -dp(14).toFloat()
+                binding.toolScroll.translationY = -dp(8).toFloat()
+                binding.bottomBar.translationY = dp(14).toFloat()
+                val settle = android.view.animation.DecelerateInterpolator()
+                binding.topBar.animate().translationY(0f)
+                    .setDuration(220L).setInterpolator(settle).start()
+                binding.toolScroll.animate().translationY(0f)
+                    .setDuration(220L).setInterpolator(settle).start()
+                binding.bottomBar.animate().translationY(0f)
+                    .setDuration(220L).setInterpolator(settle).start()
             }
-            overlay.animate().alpha(1f).setDuration(180L).start()
+            overlay.animate().alpha(1f).setDuration(200L).start()
             scheduleHide()
         } else {
             handler.removeCallbacks(hideRunnable)
-            // Hide IMMEDIATELY: a fading-but-visible overlay stays clickable
-            // and eats the tap that should bring the controls back.
+            // Hide IMMEDIATELY (no fade-out): a fading-but-visible
+            // overlay stays clickable and eats the tap that should
+            // bring the controls back. Reset transforms so the next
+            // show starts clean.
             overlay.alpha = 1f
+            binding.topBar.translationY = 0f
+            binding.toolScroll.translationY = 0f
+            binding.bottomBar.translationY = 0f
             overlay.visibility = View.GONE
         }
     }
@@ -884,7 +924,14 @@ class PlayerActivity : AppCompatActivity() {
         val duration = p.duration
         val position = p.currentPosition
         if (abStart >= 0 && abEnd > abStart && position >= abEnd) {
-            p.seekTo(abStart)
+            // v5.1: same resume path as every other seek. Cooldown so
+            // a short A-B segment (keyframe tolerance can land past B)
+            // cannot seek in a tight loop.
+            val now = System.currentTimeMillis()
+            if (now - lastAbSeekAtMs >= 800L) {
+                lastAbSeekAtMs = now
+                seekAndRestore(abStart, p.playWhenReady)
+            }
         }
         // v1.9: while controls are hidden there is nothing to redraw.
         if (!controlsVisible && !scrubbing) return
@@ -893,6 +940,12 @@ class PlayerActivity : AppCompatActivity() {
                 ((position.toDouble() / duration) * 1000).toInt().coerceIn(0, 1000)
             if (binding.seekBar.progress != progress) {
                 binding.seekBar.progress = progress
+            }
+            // Buffered-ahead portion of the track (lighter blue).
+            val buffered = ((p.bufferedPosition.toDouble() / duration) * 1000)
+                .toInt().coerceIn(0, 1000)
+            if (binding.seekBar.secondaryProgress != buffered) {
+                binding.seekBar.secondaryProgress = buffered
             }
         }
         val currentText = FormatUtils.duration(position)
@@ -913,44 +966,129 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /**
-     * v3.5: seek and restore the play state from before the drag.
+     * v3.5/v5.1: seek and restore the play state from before the seek.
      * Was playing -> play() again immediately (a seek alone could
-     * leave the player stopped/buffering on the phone). Was paused ->
-     * stay paused, the frame still moves to the target.
+     * leave the player stopped/buffering on the phone), with the
+     * two-stage watchdog armed. Was paused -> stay paused, the frame
+     * still moves to the target. The target is end-clamped so a seek
+     * to the very end cannot land in STATE_ENDED, where play() alone
+     * cannot resume. Every seek path (scrub, double-tap, swipe, voice,
+     * lock-screen, prev/next restart, A-B repeat, bookmark) goes
+     * through here or [seekItemAndRestore] so resume is consistent.
      */
     private fun seekAndRestore(targetMs: Long, resumePlaying: Boolean) {
         val p = player ?: return
-        seekWithFade { p.seekTo(targetMs) }
+        val safeTarget = MediaControls.clampUserSeekTarget(targetMs, p.duration)
+        seekWithFade { p.seekTo(safeTarget) }
         if (resumePlaying) {
+            val token = seekResumeIntent.arm(safeTarget)
             p.playWhenReady = true
             p.play()
-            armSeekWatchdog(targetMs)
+            armSeekWatchdog(safeTarget, token)
+        } else {
+            // A paused seek supersedes any earlier resume intent.
+            cancelSeekWatchdog()
         }
         updatePlayPauseIcon()
     }
 
-    private fun armSeekWatchdog(targetMs: Long) {
-        seekWatchdog?.let { handler.removeCallbacks(it) }
-        val runnable = Runnable {
-            val p = player ?: return@Runnable
-            if (p.playWhenReady &&
-                (p.playbackState == Player.STATE_BUFFERING ||
-                    p.playbackState == Player.STATE_IDLE)
-            ) {
-                // Stuck after the seek: re-prepare at the target and play.
-                p.seekTo(targetMs)
-                p.prepare()
-                p.playWhenReady = true
-                p.play()
-            }
+    /** Prev/next item change with the same resume rule as a seek. */
+    private fun seekItemAndRestore(next: Boolean, resumePlaying: Boolean) {
+        val p = player ?: return
+        if (next) {
+            if (!p.hasNextMediaItem()) return
+            p.seekToNextMediaItem()
+        } else {
+            if (!p.hasPreviousMediaItem()) return
+            p.seekToPreviousMediaItem()
         }
-        seekWatchdog = runnable
-        handler.postDelayed(runnable, SEEK_WATCHDOG_MS)
+        if (resumePlaying) {
+            val token = seekResumeIntent.arm(0L)
+            p.playWhenReady = true
+            p.play()
+            armSeekWatchdog(0L, token)
+        } else {
+            cancelSeekWatchdog()
+        }
+        updatePlayPauseIcon()
+    }
+
+    /**
+     * Manual play: from STATE_ENDED, play() alone does nothing, so
+     * restart from the beginning through the seek-resume path.
+     */
+    private fun playManually() {
+        val p = player ?: return
+        if (p.playbackState == Player.STATE_ENDED) {
+            seekAndRestore(0L, resumePlaying = true)
+        } else {
+            p.playWhenReady = true
+            p.play()
+        }
+        updatePlayPauseIcon()
+    }
+
+    /** Manual pause: the seek watchdog must never fight it. */
+    private fun pauseManually() {
+        cancelSeekWatchdog()
+        player?.pause()
+        updatePlayPauseIcon()
+    }
+
+    private fun armSeekWatchdog(targetMs: Long, token: Int) {
+        seekWatchdogs.forEach { handler.removeCallbacks(it) }
+        // Stage 1 (~1.2s): re-assert play. Stage 2 (~3s): re-seek +
+        // prepare + play once. STATE_ENDED is recovered at either
+        // stage (seek back from the end + prepare + play), because
+        // play() alone cannot leave STATE_ENDED. Cancelled on
+        // STATE_READY / isPlaying / manual pause / a newer seek.
+        val stages = listOf(
+            1 to MediaControls.SEEK_WATCHDOG_STAGE1_MS,
+            2 to MediaControls.SEEK_WATCHDOG_STAGE2_MS
+        )
+        seekWatchdogs = stages.map { (stage, delayMs) ->
+            val runnable = Runnable {
+                val p = player ?: return@Runnable
+                when (
+                    MediaControls.watchdogAction(
+                        stage = stage,
+                        playbackState = p.playbackState,
+                        playWhenReady = p.playWhenReady,
+                        intentCurrent = seekResumeIntent.isCurrent(token),
+                        isPlaying = p.isPlaying
+                    )
+                ) {
+                    MediaControls.WatchdogAction.NONE -> Unit
+                    MediaControls.WatchdogAction.REASSERT_PLAY -> {
+                        p.playWhenReady = true
+                        p.play()
+                    }
+                    MediaControls.WatchdogAction.RESEEK_PREPARE_PLAY,
+                    MediaControls.WatchdogAction.RECOVER_FROM_ENDED -> {
+                        p.seekTo(
+                            MediaControls.clampUserSeekTarget(
+                                targetMs, p.duration
+                            )
+                        )
+                        p.prepare()
+                        p.playWhenReady = true
+                        p.play()
+                    }
+                }
+                if (stage >= 2 && seekResumeIntent.isCurrent(token)) {
+                    // Escalation spent; do not keep an intent alive.
+                    seekResumeIntent.clear()
+                }
+            }
+            handler.postDelayed(runnable, delayMs)
+            runnable
+        }
     }
 
     private fun cancelSeekWatchdog() {
-        seekWatchdog?.let { handler.removeCallbacks(it) }
-        seekWatchdog = null
+        seekWatchdogs.forEach { handler.removeCallbacks(it) }
+        seekWatchdogs = emptyList()
+        seekResumeIntent.clear()
     }
 
     private fun setupSeekBar() {
@@ -992,10 +1130,17 @@ class PlayerActivity : AppCompatActivity() {
                     seekBar.progress, p?.duration ?: 0L, current
                 )
                 if (command != null) {
-                    if (scrubController.seekNeeded(command, current)) {
+                    if (scrubController.seekNeeded(command, current) ||
+                        p?.playbackState == Player.STATE_ENDED
+                    ) {
+                        // Includes drag-to-the-end: target is
+                        // end-clamped inside seekAndRestore, and an
+                        // already-ended player is seeked back + played
+                        // instead of being left stopped.
                         seekAndRestore(command.targetMs, command.resumePlaying)
                     } else if (command.resumePlaying) {
-                        // Tiny drag: no seek, but never leave it stopped.
+                        // Tiny drag / unknown duration: no seek, but
+                        // never leave it stopped.
                         p?.playWhenReady = true
                         p?.play()
                     }
@@ -1009,19 +1154,25 @@ class PlayerActivity : AppCompatActivity() {
         binding.backButton.setOnClickListener { finish() }
         binding.moreButton.setOnClickListener { showGridMenu() }
         binding.prevButton.setOnClickListener {
-            player?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }
+            val p = player
+            if (p != null) {
+                if (p.hasPreviousMediaItem()) {
+                    seekItemAndRestore(next = false, p.playWhenReady)
+                } else {
+                    seekAndRestore(0L, p.playWhenReady)
+                }
+            }
             scheduleHide()
         }
         binding.nextButton.setOnClickListener {
-            player?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
+            player?.let { seekItemAndRestore(next = true, it.playWhenReady) }
             scheduleHide()
         }
         binding.playPauseButton.setOnClickListener {
             // v4.6: a manual tap overrides the sleep guard.
             sleepGuard.onManualPlayPause()
             restoreGuardDim()
-            player?.let { if (it.isPlaying) it.pause() else it.play() }
-            updatePlayPauseIcon()
+            player?.let { if (it.isPlaying) pauseManually() else playManually() }
             scheduleHide()
         }
         binding.pipButton.setOnClickListener { enterPip(manual = true) }
@@ -1210,10 +1361,10 @@ class PlayerActivity : AppCompatActivity() {
                 )
                 isClickable = true
                 isFocusable = true
-                setBackgroundResource(
-                    android.R.drawable.list_selector_background
-                )
-                background = null
+                // v5.1: subtle rounded ripple on press (this used to
+                // set a selector and then null it out, so tool items
+                // gave no touch feedback at all and looked flat).
+                setBackgroundResource(R.drawable.bg_tool_item_ripple)
             }
             val iconFrame = FrameLayout(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
@@ -1273,10 +1424,14 @@ class PlayerActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
-                dp(60), ViewGroup.LayoutParams.WRAP_CONTENT
+                // Same width as the tool items in this row state, so
+                // the row spacing stays even when expanded.
+                dp(if (showAll) 72 else 60),
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
             isClickable = true
             isFocusable = true
+            setBackgroundResource(R.drawable.bg_tool_item_ripple)
             contentDescription = getString(
                 if (toolsExpanded) R.string.collapse_tools else R.string.expand_tools
             )
@@ -1291,6 +1446,19 @@ class PlayerActivity : AppCompatActivity() {
         }
         expandFrame.addView(expandIcon)
         expandContainer.addView(expandFrame)
+        if (showAll) {
+            // Invisible label-sized spacer: keeps the expand chevron
+            // aligned with the labelled items' icons.
+            expandContainer.addView(TextView(this).apply {
+                text = " "
+                textSize = 11f
+                maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
+            })
+        }
         expandContainer.setOnClickListener {
             toolsExpanded = !toolsExpanded
             buildToolRow()
@@ -1562,7 +1730,7 @@ class PlayerActivity : AppCompatActivity() {
         )
         when (action) {
             KidsSleepLogic.GuardAction.PAUSE_AND_DIM -> {
-                player?.pause()
+                pauseManually()
                 updatePlayPauseIcon()
                 dimForSleepGuard()
                 toast("ঘুম পাহারা: ফোন ঢাকা/উল্টানো, ভিডিও থামল")
@@ -1892,38 +2060,37 @@ class PlayerActivity : AppCompatActivity() {
     // this controller is how it reaches the real player and playlist.
 
     private val mediaController = object : PlaybackHub.Controller {
-        override fun play() { player?.play() }
-        override fun pause() { player?.pause() }
+        override fun play() { playManually() }
+        override fun pause() { pauseManually() }
         override fun togglePlayPause() {
-            player?.let { if (it.isPlaying) it.pause() else it.play() }
+            player?.let { if (it.isPlaying) pauseManually() else playManually() }
         }
         override fun next() {
-            player?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() }
+            player?.let { seekItemAndRestore(next = true, it.playWhenReady) }
         }
         override fun previous() {
-            player?.let {
-                // Like other players: restart if well into the item,
-                // otherwise go to the previous item.
-                if (it.currentPosition > 3_000L || !it.hasPreviousMediaItem()) {
-                    it.seekTo(0)
-                } else {
-                    it.seekToPreviousMediaItem()
-                }
+            val p = player ?: return
+            // Like other players: restart if well into the item,
+            // otherwise go to the previous item. Resume state kept.
+            if (p.currentPosition > 3_000L || !p.hasPreviousMediaItem()) {
+                seekAndRestore(0L, p.playWhenReady)
+            } else {
+                seekItemAndRestore(next = false, p.playWhenReady)
             }
         }
         override fun seekTo(positionMs: Long) {
             val p = player ?: return
-            p.seekTo(MediaControls.clampSeekTarget(positionMs, p.duration))
+            // Lock-screen seek: end-clamped, resume state preserved
+            // (paused stays paused, playing keeps playing).
+            seekAndRestore(positionMs, p.playWhenReady)
         }
         override fun seekBy(deltaMs: Long) {
             val p = player ?: return
-            p.seekTo(
-                MediaControls.clampSeekTarget(p.currentPosition + deltaMs, p.duration)
-            )
+            seekAndRestore(p.currentPosition + deltaMs, p.playWhenReady)
         }
         override fun close() {
             closedFromNotification = true
-            player?.pause()
+            pauseManually()
             PlaybackService.stop(this@PlayerActivity)
             finish()
         }
@@ -2903,7 +3070,7 @@ class PlayerActivity : AppCompatActivity() {
         // fight the microphone; resumed after, unless the command
         // itself says pause/close.
         voiceWasPlaying = player?.isPlaying == true
-        player?.pause()
+        pauseManually()
         setControlsVisible(true)
         handler.removeCallbacks(hideRunnable)
         if (voiceControl == null) {
@@ -2920,7 +3087,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun resumeAfterVoice() {
-        if (voiceWasPlaying) player?.play()
+        if (voiceWasPlaying) playManually()
         voiceWasPlaying = false
         scheduleHide()
     }
@@ -2935,24 +3102,22 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
         when (parsed.command) {
-            VoiceCommandLogic.Command.PLAY -> p.play()
-            VoiceCommandLogic.Command.PAUSE -> p.pause()
+            VoiceCommandLogic.Command.PLAY -> playManually()
+            VoiceCommandLogic.Command.PAUSE -> pauseManually()
             VoiceCommandLogic.Command.NEXT -> {
                 if (p.hasNextMediaItem()) {
-                    p.seekToNextMediaItem()
-                    if (wasPlaying) p.play()
+                    seekItemAndRestore(next = true, wasPlaying)
                 } else {
                     toast("শেষ ভিডিও, পরেরটা নেই")
-                    if (wasPlaying) p.play()
+                    if (wasPlaying) playManually()
                 }
             }
             VoiceCommandLogic.Command.PREVIOUS -> {
                 if (p.hasPreviousMediaItem()) {
-                    p.seekToPreviousMediaItem()
+                    seekItemAndRestore(next = false, wasPlaying)
                 } else {
-                    p.seekTo(0)
+                    seekAndRestore(0L, wasPlaying)
                 }
-                if (wasPlaying) p.play()
             }
             VoiceCommandLogic.Command.VOLUME_UP -> {
                 if (muted) setMuted(false)
@@ -2961,7 +3126,7 @@ class PlayerActivity : AppCompatActivity() {
                     AudioManager.ADJUST_RAISE,
                     AudioManager.FLAG_SHOW_UI
                 )
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.VOLUME_DOWN -> {
                 audioManager.adjustStreamVolume(
@@ -2969,15 +3134,15 @@ class PlayerActivity : AppCompatActivity() {
                     AudioManager.ADJUST_LOWER,
                     AudioManager.FLAG_SHOW_UI
                 )
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.MUTE -> {
                 setMuted(true)
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.UNMUTE -> {
                 setMuted(false)
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.SPEED_UP,
             VoiceCommandLogic.Command.SPEED_DOWN -> {
@@ -2987,7 +3152,7 @@ class PlayerActivity : AppCompatActivity() {
                 )
                 p.setPlaybackSpeed(next)
                 showCenterLabel(formatSpeed(next).replace("×", "X"))
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.SEEK_FORWARD,
             VoiceCommandLogic.Command.SEEK_BACKWARD -> {
@@ -2995,7 +3160,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (parsed.command ==
                         VoiceCommandLogic.Command.SEEK_FORWARD
                     ) 1 else -1
-                val target = MediaControls.clampSeekTarget(
+                val target = MediaControls.clampUserSeekTarget(
                     p.currentPosition + delta, p.duration
                 )
                 seekAndRestore(target, wasPlaying)
@@ -3008,7 +3173,7 @@ class PlayerActivity : AppCompatActivity() {
                 resetZoom()
                 applyResizeToolBackgrounds()
                 showCenterLabel(RESIZE_LABELS[resizeIndex])
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
             }
             VoiceCommandLogic.Command.CLOSE -> {
                 finish()
@@ -3019,7 +3184,7 @@ class PlayerActivity : AppCompatActivity() {
                     "বুঝতে পারিনি: $heard\n" +
                         "বলো: চালাও, থামাও, পরের ভিডিও, শব্দ বাড়াও"
                 )
-                if (wasPlaying) p.play()
+                if (wasPlaying) playManually()
                 scheduleHide()
                 return
             }
@@ -3051,7 +3216,7 @@ class PlayerActivity : AppCompatActivity() {
             toast("এই ভিডিও দিয়ে দুই ভিডিও একসাথে করা যাবে না")
             return
         }
-        player?.pause()
+        pauseManually()
         startActivity(
             SplitPickActivity.intent(
                 this,
@@ -3173,7 +3338,7 @@ class PlayerActivity : AppCompatActivity() {
                 getString(R.string.delete_video_msg, binding.videoTitle.text)
             )
             .setPositiveButton(R.string.menu_delete) { _, _ ->
-                player?.pause()
+                pauseManually()
                 trashCurrent(uri)
             }
             .setNegativeButton(R.string.cancel, null)
@@ -3312,7 +3477,7 @@ class PlayerActivity : AppCompatActivity() {
             startActivity(Intent(this, VaultActivity::class.java))
             return
         }
-        player?.pause()
+        pauseManually()
         val vaultDir = File(filesDir, "vault").apply { mkdirs() }
         vaultMover.start(listOf(uri), vaultDir)
     }
@@ -3402,8 +3567,13 @@ class PlayerActivity : AppCompatActivity() {
                 val resumeMs = SettingsLogic.effectiveResumeMs(
                     appSettings.resumeMode, savedMs
                 )
-                p.seekTo(which, resumeMs)
+                p.seekTo(
+                    which,
+                    MediaControls.clampUserSeekTarget(resumeMs, p.duration)
+                )
+                p.playWhenReady = true
                 p.play()
+                armSeekWatchdog(resumeMs, seekResumeIntent.arm(resumeMs))
                 if (SettingsLogic.resumeAction(appSettings.resumeMode, savedMs) ==
                     SettingsLogic.ResumeAction.RESUME_WITH_PILL
                 ) showResumeToast(which)
@@ -3507,7 +3677,7 @@ class PlayerActivity : AppCompatActivity() {
             toast("এই ভিডিও থেকে ক্লিপ কাটা যাবে না")
             return
         }
-        player?.pause()
+        pauseManually()
         startActivity(
             ClipActivity.intent(
                 this,
@@ -3595,8 +3765,7 @@ class PlayerActivity : AppCompatActivity() {
                 R.drawable.ic_bookmark, FormatUtils.duration(mark),
                 "Tap to jump • long-press to delete"
             ) {
-                p.seekTo(mark)
-                p.play()
+                seekAndRestore(mark, resumePlaying = true)
                 dialog.dismiss()
             }
             row.setOnLongClickListener {
@@ -3659,8 +3828,9 @@ class PlayerActivity : AppCompatActivity() {
                 override fun onSingleTap() {
                     controlsBeforeFirstTap = controlsVisible
                     if (prefs.getBoolean(KEY_VIDEO_AS_PLAY, false)) {
-                        player?.let { if (it.isPlaying) it.pause() else it.play() }
-                        updatePlayPauseIcon()
+                        player?.let {
+                            if (it.isPlaying) pauseManually() else playManually()
+                        }
                         setControlsVisible(true)
                     } else {
                         setControlsVisible(!controlsVisible)
@@ -3691,8 +3861,9 @@ class PlayerActivity : AppCompatActivity() {
                     val duration = p.duration
                     if (duration <= 0) return
                     val deltaMs = seekDeltaFor(fraction, duration)
-                    val target = (p.currentPosition + deltaMs)
-                        .coerceIn(0, duration)
+                    val target = MediaControls.clampUserSeekTarget(
+                        p.currentPosition + deltaMs, duration
+                    )
                     val sign = if (deltaMs >= 0) "+" else "-"
                     showSeekBubble(
                         "$sign${FormatUtils.duration(abs(deltaMs))}" +
@@ -3706,9 +3877,13 @@ class PlayerActivity : AppCompatActivity() {
                     val p = player ?: return
                     val duration = p.duration
                     if (duration <= 0) return
-                    val target = (p.currentPosition +
-                        seekDeltaFor(fraction, duration)).coerceIn(0, duration)
-                    if (MediaControls.shouldSeek(p.currentPosition, target)) {
+                    val target = MediaControls.clampUserSeekTarget(
+                        p.currentPosition + seekDeltaFor(fraction, duration),
+                        duration
+                    )
+                    if (MediaControls.shouldSeek(p.currentPosition, target) ||
+                        p.playbackState == Player.STATE_ENDED
+                    ) {
                         seekAndRestore(target, p.playWhenReady)
                     }
                 }
@@ -4097,7 +4272,7 @@ class PlayerActivity : AppCompatActivity() {
             // Started here, while still foreground, per FGS rules.
             if (player != null) PlaybackService.start(this)
         } else {
-            player?.pause()
+            pauseManually()
         }
     }
 
@@ -4228,7 +4403,6 @@ class PlayerActivity : AppCompatActivity() {
 
         private const val SAVE_INTERVAL_MS = 5_000L
         private const val AUTO_HIDE_MS = 3_500L
-        private const val SEEK_WATCHDOG_MS = 2_500L
         private const val MAX_SEEK_MS = 180_000f
     }
 }

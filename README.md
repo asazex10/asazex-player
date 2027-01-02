@@ -26,6 +26,11 @@ Original name, design, and icon; not affiliated with any other player app.
 
 ## Changelog
 
+- **v5.1** — smoothness + polish: seek always resumes after dragging/tapping
+  (end-of-video clamp, escalating seek watchdog), smoother lists/search/
+  selection, cleaner player buttons/chips with pressed states. Design and
+  layout unchanged.
+
 - **v4.8** — ভিডিওর ভেতরে কথা খোঁজা (search dialogue inside
   videos), design unchanged. Home menu and player More gain
   "কথা খোঁজো": type a Bengali or English line and every match

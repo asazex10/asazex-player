@@ -18,7 +18,8 @@
             android:id="@+id/audioBack"
             android:layout_width="44dp"
             android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="10dp"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back" />
 
@@ -36,7 +37,8 @@
             android:id="@+id/audioSleep"
             android:layout_width="44dp"
             android:layout_height="44dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="10dp"
             android:contentDescription="ঘুমের টাইমার"
             android:src="@drawable/ic_sleep_timer" />
     </LinearLayout>
@@ -141,7 +143,8 @@
             android:id="@+id/audioShuffle"
             android:layout_width="52dp"
             android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="14dp"
             android:contentDescription="শাফল"
             android:src="@drawable/ic_shuffle" />
 
@@ -149,7 +152,8 @@
             android:id="@+id/audioPrev"
             android:layout_width="64dp"
             android:layout_height="64dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="17dp"
             android:contentDescription="আগের গান"
             android:src="@drawable/ic_prev" />
 
@@ -157,7 +161,8 @@
             android:id="@+id/audioPlayPause"
             android:layout_width="80dp"
             android:layout_height="80dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_play_ripple"
+            android:padding="22dp"
             android:contentDescription="চালাও / থামাও"
             android:src="@drawable/ic_pause" />
 
@@ -165,7 +170,8 @@
             android:id="@+id/audioNext"
             android:layout_width="64dp"
             android:layout_height="64dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="17dp"
             android:contentDescription="পরের গান"
             android:src="@drawable/ic_next" />
 
@@ -173,7 +179,8 @@
             android:id="@+id/audioRepeat"
             android:layout_width="52dp"
             android:layout_height="52dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@drawable/bg_player_button_ripple"
+            android:padding="14dp"
             android:contentDescription="রিপিট"
             android:src="@drawable/ic_loop" />
     </LinearLayout>

@@ -1,12 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Thin elegant seek track (v1.9): 3dp line, blue progress. -->
+<!-- Thin elegant seek track: 3dp rounded line, accent progress,
+     lighter buffered-ahead (secondary) portion. v5.1 adds the
+     secondary layer; height stays 3dp inside the 48dp touch area. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
             <corners android:radius="2dp" />
-            <solid android:color="#66FFFFFF" />
+            <solid android:color="#59FFFFFF" />
             <size android:height="3dp" />
         </shape>
+    </item>
+    <item android:id="@android:id/secondaryProgress">
+        <clip>
+            <shape android:shape="rectangle">
+                <corners android:radius="2dp" />
+                <solid android:color="#802B8FFF" />
+                <size android:height="3dp" />
+            </shape>
+        </clip>
     </item>
     <item android:id="@android:id/progress">
         <clip>
